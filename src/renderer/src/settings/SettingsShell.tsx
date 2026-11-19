@@ -10,14 +10,12 @@ import { AppearanceSettings } from "./sections/AppearanceSettings";
 import { MemorySettings } from "./sections/MemorySettings";
 import { ModelsSettings } from "./sections/ModelsSettings";
 import { PermissionsSettings } from "./sections/PermissionsSettings";
-import { WorkstationSettings } from "./sections/WorkstationSettings";
 import { SkillsSettings } from "./sections/SkillsSettings";
 import { McpSettings } from "./sections/McpSettings";
 import { SettingsSectionFrame, SettingsSectionHeader } from "./components/SettingsSection";
 
 const SECTION_COMPONENTS: Record<SettingsSectionId, (props: { ctx: SurfaceCtx }) => JSX.Element | null> = {
   appearance: AppearanceSettings,
-  workstation: WorkstationSettings,
   models: ModelsSettings,
   permissions: PermissionsSettings,
   memory: MemorySettings,

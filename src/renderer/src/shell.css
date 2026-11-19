@@ -2140,6 +2140,10 @@ button.activity-session-card {
   box-shadow: var(--shadow-float);
   animation: settings-panel-in 240ms var(--panel-motion-curve);
 }
+.workstation-add-dialog {
+  width: min(560px, calc(100vw - 48px));
+  max-height: min(70vh, calc(100vh - 96px));
+}
 .model-dialog__foot {
   justify-content: space-between;
   margin-top: var(--s4);
@@ -2597,6 +2601,10 @@ button.activity-session-card {
   pointer-events: none;
   visibility: visible;
   animation: settings-dialog-in 380ms var(--panel-motion-curve);
+}
+/* 内容层默认只负责布局；任何直接子元素都要能点，避免漏挂 .settings-modal__panel 时弹窗变透明且不可交互。 */
+.settings-dialog-content > * {
+  pointer-events: auto;
 }
 .settings-dialog-content[data-state="closed"] {
   pointer-events: none;

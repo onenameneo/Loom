@@ -87,7 +87,7 @@ Loom supports both global and project-scoped MCP configuration:
 - Support both user-level and project-level memories
 - Review candidate memories before making them active
 - Observe local Claude Code / Codex sessions as they run, wait, and complete
-- Show an activity stream and desktop notifications without taking over running terminal sessions
+- Preview terminal Claude Code / Codex sessions from local history (read-only), without taking them over
 
 ## Reliability Foundations
 
@@ -110,6 +110,8 @@ Release packages will be available on GitHub Releases:
 The current version is `v0.1.0` preview. Release packages are currently unsigned, so macOS and Windows may show a security warning on first launch.
 
 ### Run from Source
+
+On macOS, running this version requires macOS 13 or later.
 
 ```bash
 pnpm install

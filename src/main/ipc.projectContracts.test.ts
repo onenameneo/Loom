@@ -89,10 +89,8 @@ describe("main/preload project IPC contracts", () => {
     const rendererSource = readSource("src/renderer/src/main.tsx");
     const mainFiles = [
       "src/main/index.ts",
-      "src/main/monitor.ts",
       "src/main/canvas.ts",
-      "src/main/collector.ts",
-      "src/main/acp.ts",
+      "src/main/externalAgents/ipc.ts",
       "src/main/agent/adapters/ipcEventSink.ts",
     ].map(readSource);
 

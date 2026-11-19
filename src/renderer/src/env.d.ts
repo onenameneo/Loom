@@ -5,6 +5,23 @@ import type { FileListResult, FilePreviewResult, FileSearchRequest, FileSearchRe
 import type { FileArtifactActionRequest, FileArtifactActionResult, FileArtifactRef } from "../../../common/fileArtifacts";
 import type { McpConfigInput, McpSafeServerDto, McpSettingsSnapshot, McpSaveRequest, McpScopeContext } from "../../../common/mcp";
 import type { LiveTurnContentPart, LiveTurnEvent, LiveTurnPatch, LiveTurnSnapshot } from "../../../common/liveTurns";
+import type {
+  ExternalAgentEvent,
+  ExternalAgentHistorySession,
+  ExternalAgentProject,
+  ExternalAgentProjectCandidate,
+  ExternalAgentSessionDto,
+  ExternalAgentTool,
+} from "../../../common/externalAgents";
+
+export type {
+  ExternalAgentEvent,
+  ExternalAgentHistorySession,
+  ExternalAgentProject,
+  ExternalAgentProjectCandidate,
+  ExternalAgentSessionDto,
+  ExternalAgentTool,
+};
 
 export {};
 
@@ -251,126 +268,6 @@ export type TypedCanvasEvent =
   | { nodeId: string; type: "todo"; payload: TodoPlanEventPayload }
   | { nodeId: string; type: "compaction"; payload: CompactionCanvasEventPayload }
   | CanvasEvent;
-
-export interface AgentProc {
-  pid: number;
-  tool: "codex" | "claude";
-  cwd?: string;
-  project?: string;
-  startedAt: number;
-  cpu: number;
-  status: "running" | "idle";
-}
-
-export interface MonitorEvent {
-  type: "snapshot" | "started" | "stopped";
-  agents: AgentProc[];
-  agent?: AgentProc;
-}
-
-export type ActivityTool = "claude" | "codex";
-export type ActivityKind =
-  | "tool"
-  | "permission"
-  | "turn_end"
-  | "session_start"
-  | "stop"
-  | "notification";
-
-export interface ActivityEvent {
-  id: string;
-  tool: ActivityTool;
-  sessionId: string;
-  cwd?: string;
-  project?: string;
-  kind: ActivityKind;
-  title: string;
-  toolName?: string;
-  detail?: string;
-  ts: number;
-}
-
-export interface ActivitySession {
-  key: string;
-  tool: ActivityTool;
-  sessionId: string;
-  cwd?: string;
-  project?: string;
-  lastActiveAt: number;
-  eventCount: number;
-  events: ActivityEvent[];
-}
-
-export interface ActivityToolStatus {
-  configured: boolean;
-  verifiedAt?: number;
-  lastEventAt?: number;
-  path: string;
-  actionRequired?: string;
-}
-
-export interface ActivityStatus {
-  ok: boolean;
-  port: number;
-  tokenPreview: string;
-  files: string[];
-  tools: Record<ActivityTool, ActivityToolStatus>;
-}
-
-export interface ActivityConfigArg {
-  tools?: ActivityTool[];
-}
-
-export interface ActivityConfigNote {
-  tool: ActivityTool;
-  path: string;
-  message: string;
-}
-
-export interface ActivityConfigResult {
-  ok: boolean;
-  port: number;
-  tokenPreview: string;
-  files: string[];
-  changed: string[];
-  conflicts: ActivityConfigNote[];
-  notes: ActivityConfigNote[];
-  status: ActivityStatus;
-}
-
-export interface AcpSessionDto {
-  id: string;
-  cwd: string;
-  project: string;
-  status: "starting" | "ready" | "thinking" | "error" | "stopped";
-  error?: string;
-}
-
-export interface AcpToolCall {
-  id: string;
-  title: string;
-  status: "pending" | "in_progress" | "done" | "error";
-  kind?: string;
-}
-
-export interface AcpPermissionReq {
-  sessionId: string;
-  requestId: string;
-  title: string;
-  options: { id: string; label: string; kind?: string }[];
-}
-
-export interface AcpEvent {
-  type: "started" | "update" | "permission" | "error" | "stopped";
-  sessionId?: string;
-  session?: AcpSessionDto;
-  update?: any;
-  requestId?: string;
-  title?: string;
-  options?: { id: string; label: string; kind?: string }[];
-  message?: string;
-  hint?: string;
-}
 
 export interface ProjectMeta {
   id: string;
@@ -644,18 +541,6 @@ declare global {
         refresh: (id: string, consented?: boolean, context?: McpScopeContext) => Promise<{ ok: boolean; status: unknown; catalog?: { revision: number; toolCount: number } }>;
         onStatus: (listener: (status: unknown) => void) => () => void;
       };
-      monitor: {
-        list: () => Promise<AgentProc[]>;
-        onEvent: (cb: (e: MonitorEvent) => void) => () => void;
-        setNotify: (on: boolean) => Promise<{ ok: boolean }>;
-      };
-      activity: {
-        list: () => Promise<ActivitySession[]>;
-        status: () => Promise<ActivityStatus>;
-        enable: (arg: ActivityConfigArg) => Promise<ActivityConfigResult>;
-        disable: (arg: ActivityConfigArg) => Promise<ActivityConfigResult>;
-        onEvent: (cb: (e: ActivityEvent) => void) => () => void;
-      };
       memory: {
         list: (arg?: { projectId?: string; includeArchived?: boolean }) => Promise<{
           records: Array<{
@@ -690,15 +575,39 @@ declare global {
         autodreamCancel: () => Promise<{ ok: boolean }>;
         onEvent: (cb: (event: { type: string; [key: string]: unknown }) => void) => () => void;
       };
-      acp: {
-        start: (arg: { cwd: string }) => Promise<{ ok: boolean; sessionId?: string; message?: string; hint?: string }>;
+      externalAgent: {
+        list: () => Promise<ExternalAgentSessionDto[]>;
+        start: (arg: { tool: ExternalAgentTool; cwd: string; model?: string; resume?: string }) => Promise<{
+          ok: boolean;
+          session?: ExternalAgentSessionDto;
+          message?: string;
+        }>;
         prompt: (arg: { sessionId: string; text: string }) => Promise<{ ok: boolean; message?: string }>;
         cancel: (sessionId: string) => Promise<{ ok: boolean; message?: string }>;
-        stop: (sessionId: string) => Promise<{ ok: boolean }>;
-        respondPermission: (arg: { sessionId: string; requestId: string; optionId?: string }) => Promise<{ ok: boolean }>;
+        respondPermission: (arg: { sessionId: string; requestId: string; optionId?: string | null }) => Promise<{ ok: boolean; message?: string }>;
+        answerQuestion: (arg: { sessionId: string; requestId: string; answers: Record<string, string[]> }) => Promise<{ ok: boolean; message?: string }>;
+        stop: (sessionId: string) => Promise<{ ok: boolean; message?: string }>;
         pickDir: () => Promise<{ canceled: boolean; path?: string }>;
-        list: () => Promise<AcpSessionDto[]>;
-        onEvent: (cb: (e: AcpEvent) => void) => () => void;
+        projects: {
+          list: () => Promise<ExternalAgentProject[]>;
+          discover: () => Promise<{ ok: boolean; candidates?: ExternalAgentProjectCandidate[]; message?: string }>;
+          add: (cwds: string[]) => Promise<{ ok: boolean; projects?: ExternalAgentProject[]; message?: string }>;
+          remove: (cwd: string) => Promise<{ ok: boolean; projects?: ExternalAgentProject[]; message?: string }>;
+        };
+        history: {
+          list: (arg: { cwd: string; limit?: number }) => Promise<{
+            ok: boolean;
+            sessions?: ExternalAgentHistorySession[];
+            message?: string;
+          }>;
+          open: (arg: { tool: ExternalAgentTool; nativeSessionId: string; cwd: string; title?: string }) => Promise<{
+            ok: boolean;
+            session?: ExternalAgentSessionDto;
+            events?: ExternalAgentEvent[];
+            message?: string;
+          }>;
+        };
+        onEvent: (cb: (e: ExternalAgentEvent) => void) => () => void;
       };
       projects: {
         list: () => Promise<ProjectMeta[]>;

@@ -5,6 +5,7 @@ import type { StoredModelSelection } from "../modelConfig/modelRef";
 import type { ThinkingLevel } from "../modelConfig/thinkingLevels";
 import type { TodoPlanSnapshot } from "../agent/core/todoPlan";
 import type { AgentMetricKind, AgentMetricRecord, AgentMetricTotals } from "../../common/telemetry";
+import type { ExternalAgentProject, ExternalAgentSessionRecord } from "../../common/externalAgents";
 export type { AgentMetricKind, AgentMetricRecord, AgentMetricTotals } from "../../common/telemetry";
 import {
   isApprovalPolicy,
@@ -292,6 +293,16 @@ export interface Store {
 
   isApprovalPolicyAllowed?(toolName: string, target: string): boolean;
   grantApprovalPolicy?(toolName: string, target: string): void;
+
+  listExternalAgentProjects?(): ExternalAgentProject[];
+  upsertExternalAgentProject?(project: ExternalAgentProject): void;
+  deleteExternalAgentProject?(cwd: string): void;
+
+  listExternalAgentSessions?(): ExternalAgentSessionRecord[];
+  getExternalAgentSession?(id: string): ExternalAgentSessionRecord | undefined;
+  saveExternalAgentSession?(record: ExternalAgentSessionRecord): void;
+  updateExternalAgentSession?(id: string, patch: Partial<Omit<ExternalAgentSessionRecord, "id" | "createdAt">>): void;
+  deleteExternalAgentSession?(id: string): void;
 }
 
 export const DEFAULT_SETTINGS: Settings = {

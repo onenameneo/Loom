@@ -6,6 +6,14 @@ import type { AgentMetricTotals } from "../common/telemetry";
 import type { McpConfigInput, McpSafeServerDto, McpSettingsSnapshot, McpSaveRequest, McpScopeContext } from "../common/mcp";
 import type { LiveTurnEvent, LiveTurnSnapshot } from "../common/liveTurns";
 import type { FileArtifactActionRequest, FileArtifactActionResult } from "../common/fileArtifacts";
+import type {
+  ExternalAgentEvent,
+  ExternalAgentHistorySession,
+  ExternalAgentProject,
+  ExternalAgentProjectCandidate,
+  ExternalAgentSessionDto,
+  ExternalAgentTool,
+} from "../common/externalAgents";
 import {
   parseFileListResult,
   parseFilePreviewResult,
@@ -53,51 +61,6 @@ type ApprovalRequest = {
 type ApprovalCenterEvent =
   | { type: "upsert"; request: ApprovalRequest }
   | { type: "remove"; requestId: string; revision: number };
-type AgentProc = {
-  pid: number;
-  tool: "codex" | "claude";
-  cwd?: string;
-  project?: string;
-  startedAt: number;
-  cpu: number;
-  status: "running" | "idle";
-};
-type MonitorEvent = { type: "snapshot" | "started" | "stopped"; agents: AgentProc[]; agent?: AgentProc };
-type ActivityEvent = {
-  id: string;
-  tool: "claude" | "codex";
-  sessionId: string;
-  cwd?: string;
-  project?: string;
-  kind: "tool" | "permission" | "turn_end" | "session_start" | "stop" | "notification";
-  title: string;
-  detail?: string;
-  ts: number;
-};
-type ActivitySession = {
-  key: string;
-  tool: "claude" | "codex";
-  sessionId: string;
-  cwd?: string;
-  project?: string;
-  lastActiveAt: number;
-  eventCount: number;
-  events: ActivityEvent[];
-};
-type ActivityTool = "claude" | "codex";
-type ActivityConfigArg = { tools?: ActivityTool[] };
-type AcpSessionDto = {
-  id: string;
-  cwd: string;
-  project: string;
-  status: "starting" | "ready" | "thinking" | "error" | "stopped";
-  error?: string;
-};
-type AcpEvent = {
-  type: "started" | "update" | "permission" | "error" | "stopped";
-  sessionId?: string;
-  [key: string]: unknown;
-};
 type MemoryRecordDto = {
   id: string;
   type: "user" | "feedback" | "project" | "reference";
@@ -254,26 +217,6 @@ const api = {
       return () => ipcRenderer.removeListener("mcp:status", handler);
     },
   },
-  monitor: {
-    list: (): Promise<AgentProc[]> => ipcRenderer.invoke("monitor:list"),
-    onEvent: (cb: (e: MonitorEvent) => void) => {
-      const l = (_: unknown, d: MonitorEvent) => cb(d);
-      ipcRenderer.on("monitor:event", l);
-      return () => ipcRenderer.removeListener("monitor:event", l);
-    },
-    setNotify: (on: boolean): Promise<{ ok: boolean }> => ipcRenderer.invoke("monitor:setNotify", on),
-  },
-  activity: {
-    list: (): Promise<ActivitySession[]> => ipcRenderer.invoke("activity:list"),
-    status: (): Promise<any> => ipcRenderer.invoke("activity:status"),
-    enable: (arg: ActivityConfigArg): Promise<any> => ipcRenderer.invoke("activity:enable", arg),
-    disable: (arg: ActivityConfigArg): Promise<any> => ipcRenderer.invoke("activity:disable", arg),
-    onEvent: (cb: (e: ActivityEvent) => void) => {
-      const l = (_: unknown, d: ActivityEvent) => cb(d);
-      ipcRenderer.on("activity:event", l);
-      return () => ipcRenderer.removeListener("activity:event", l);
-    },
-  },
   memory: {
     list: (arg?: { projectId?: string; includeArchived?: boolean }): Promise<{ records: MemoryRecordDto[]; issues: Array<{ path: string; message: string }>; stats: any }> =>
       ipcRenderer.invoke("memory:list", arg),
@@ -296,22 +239,55 @@ const api = {
       return () => ipcRenderer.removeListener("memory:event", l);
     },
   },
-  acp: {
-    start: (arg: { cwd: string }): Promise<{ ok: boolean; sessionId?: string; message?: string; hint?: string }> =>
-      ipcRenderer.invoke("acp:start", arg),
+  externalAgent: {
+    list: (): Promise<ExternalAgentSessionDto[]> => ipcRenderer.invoke("externalAgent:list"),
+    start: (arg: { tool: ExternalAgentTool; cwd: string; model?: string; resume?: string }): Promise<{
+      ok: boolean;
+      session?: ExternalAgentSessionDto;
+      message?: string;
+    }> => ipcRenderer.invoke("externalAgent:start", arg),
     prompt: (arg: { sessionId: string; text: string }): Promise<{ ok: boolean; message?: string }> =>
-      ipcRenderer.invoke("acp:prompt", arg),
+      ipcRenderer.invoke("externalAgent:prompt", arg),
     cancel: (sessionId: string): Promise<{ ok: boolean; message?: string }> =>
-      ipcRenderer.invoke("acp:cancel", { sessionId }),
-    stop: (sessionId: string): Promise<{ ok: boolean }> => ipcRenderer.invoke("acp:stop", { sessionId }),
-    respondPermission: (arg: { sessionId: string; requestId: string; optionId?: string }): Promise<{ ok: boolean }> =>
-      ipcRenderer.invoke("acp:respondPermission", arg),
-    pickDir: (): Promise<{ canceled: boolean; path?: string }> => ipcRenderer.invoke("acp:pickDir"),
-    list: (): Promise<AcpSessionDto[]> => ipcRenderer.invoke("acp:list"),
-    onEvent: (cb: (e: AcpEvent) => void) => {
-      const l = (_: unknown, d: AcpEvent) => cb(d);
-      ipcRenderer.on("acp:event", l);
-      return () => ipcRenderer.removeListener("acp:event", l);
+      ipcRenderer.invoke("externalAgent:cancel", { sessionId }),
+    respondPermission: (arg: { sessionId: string; requestId: string; optionId?: string | null }): Promise<{ ok: boolean; message?: string }> =>
+      ipcRenderer.invoke("externalAgent:respondPermission", arg),
+    answerQuestion: (arg: { sessionId: string; requestId: string; answers: Record<string, string[]> }): Promise<{ ok: boolean; message?: string }> =>
+      ipcRenderer.invoke("externalAgent:answerQuestion", arg),
+    stop: (sessionId: string): Promise<{ ok: boolean; message?: string }> =>
+      ipcRenderer.invoke("externalAgent:stop", { sessionId }),
+    pickDir: (): Promise<{ canceled: boolean; path?: string }> => ipcRenderer.invoke("externalAgent:pickDir"),
+    projects: {
+      list: (): Promise<ExternalAgentProject[]> => ipcRenderer.invoke("externalAgent:projects:list"),
+      discover: (): Promise<{ ok: boolean; candidates?: ExternalAgentProjectCandidate[]; message?: string }> =>
+        ipcRenderer.invoke("externalAgent:projects:discover"),
+      add: (cwds: string[]): Promise<{ ok: boolean; projects?: ExternalAgentProject[]; message?: string }> =>
+        ipcRenderer.invoke("externalAgent:projects:add", { cwds }),
+      remove: (cwd: string): Promise<{ ok: boolean; projects?: ExternalAgentProject[]; message?: string }> =>
+        ipcRenderer.invoke("externalAgent:projects:remove", { cwd }),
+    },
+    history: {
+      list: (arg: { cwd: string; limit?: number }): Promise<{
+        ok: boolean;
+        sessions?: ExternalAgentHistorySession[];
+        message?: string;
+      }> => ipcRenderer.invoke("externalAgent:history:list", arg),
+      open: (arg: {
+        tool: ExternalAgentTool;
+        nativeSessionId: string;
+        cwd: string;
+        title?: string;
+      }): Promise<{
+        ok: boolean;
+        session?: ExternalAgentSessionDto;
+        events?: ExternalAgentEvent[];
+        message?: string;
+      }> => ipcRenderer.invoke("externalAgent:history:open", arg),
+    },
+    onEvent: (cb: (e: ExternalAgentEvent) => void) => {
+      const l = (_: unknown, d: ExternalAgentEvent) => cb(d);
+      ipcRenderer.on("externalAgent:event", l);
+      return () => ipcRenderer.removeListener("externalAgent:event", l);
     },
   },
   projects: {

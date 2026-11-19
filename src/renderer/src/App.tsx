@@ -1,6 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
-import type { ActivitySession, ActivityStatus, ActivityTool, AgentProc, BranchSource, ProjectMeta, SessionMeta, SettingsPayload } from "./env";
+import type {
+  BranchSource,
+  ExternalAgentHistorySession,
+  ExternalAgentProject,
+  ExternalAgentTool,
+  ProjectMeta,
+  SessionMeta,
+  SettingsPayload,
+} from "./env";
+import {
+  addExternalSession,
+  applyExternalEvent,
+  initialExternalAgentState,
+  seedExternalHistory,
+  type ExternalAgentUiState,
+} from "./workbench/externalAgentState";
 import Sidebar from "./Sidebar";
 import { CanvasLayoutProvider } from "./canvas/CanvasLayoutContext";
 import { AppChrome, TitlebarProvider } from "./titlebar/Titlebar";
@@ -10,13 +25,7 @@ import { CreateProjectDialog } from "./project/CreateProjectDialog";
 import { buttonClassName } from "./ui/styles";
 import { isBrowserSidebarShortcut } from "./titlebar/sidebarState";
 import { useAppShellController } from "./titlebar/useAppShellController";
-import {
-  applyActivityEvent,
-  getSessionViews,
-  normalizeActivitySessions,
-  SURFACES,
-  type SurfaceCtx,
-} from "./surfaces";
+import { SURFACES, type SurfaceCtx } from "./surfaces";
 import {
   selectProjects,
   selectSessionsForProject,
@@ -55,11 +64,15 @@ export default function App() {
   const [treeVersion, setTreeVersion] = useState(0);
   const [settings, setSettings] = useState<SettingsPayload | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">("light");
-  const [agents, setAgents] = useState<AgentProc[]>([]);
-  const [activitySessions, setActivitySessions] = useState<ActivitySession[]>([]);
-  const [activityStatus, setActivityStatus] = useState<ActivityStatus | null>(null);
-  const [activeSessionKey, setActiveSessionKey] = useState<string | null>(null);
-  const [activityNow, setActivityNow] = useState(Date.now());
+  const [externalAgents, setExternalAgents] = useState<ExternalAgentUiState>({
+    sessions: [],
+    events: {},
+    activeId: null,
+  });
+  const [externalProjects, setExternalProjects] = useState<ExternalAgentProject[]>([]);
+  const [externalHistory, setExternalHistory] = useState<Record<string, ExternalAgentHistorySession[]>>({});
+  const [externalHistoryLoading, setExternalHistoryLoading] = useState<Record<string, boolean>>({});
+  const externalHistoryInflight = useRef(new Set<string>());
   const [fullscreen, setFullscreen] = useState(false);
   const [workbenchOpen, setWorkbenchOpen] = useState(() => localStorage.getItem("loom:workbench:open") === "1");
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
@@ -199,39 +212,21 @@ export default function App() {
   }, [activeProjectId, activeSessionId]);
 
   useEffect(() => {
-    if (!window.api?.monitor) return;
+    if (!window.api?.externalAgent) return;
     let cancelled = false;
-    window.api.monitor.list().then((agents) => {
-      if (!cancelled) setAgents(agents);
+    window.api.externalAgent.list().then((sessions) => {
+      if (!cancelled) setExternalAgents(initialExternalAgentState(sessions));
     });
-    const off = window.api.monitor.onEvent((event) => setAgents(event.agents));
-    return () => {
-      cancelled = true;
-      off();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!window.api?.activity) return;
-    let cancelled = false;
-    Promise.all([window.api.activity.list(), window.api.activity.status()]).then(([list, nextStatus]) => {
-      if (cancelled) return;
-      setActivitySessions(normalizeActivitySessions(list));
-      setActivityStatus(nextStatus);
+    const off = window.api.externalAgent.onEvent((event) => {
+      setExternalAgents((state) => applyExternalEvent(state, event));
     });
-    const off = window.api.activity.onEvent((event) => {
-      setActivitySessions((list) => applyActivityEvent(normalizeActivitySessions(list), event));
-      setActiveSessionKey((key) => key ?? `${event.tool}:${event.sessionId}`);
+    window.api.externalAgent.projects.list().then((projects) => {
+      if (!cancelled) setExternalProjects(projects);
     });
     return () => {
       cancelled = true;
       off();
     };
-  }, []);
-
-  useEffect(() => {
-    const timer = setInterval(() => setActivityNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
   }, []);
 
   // 全屏进出：macOS 全屏后无红绿灯，通知 chrome 调整开关位置。
@@ -239,12 +234,6 @@ export default function App() {
     if (!window.api?.onFullScreen) return;
     return window.api.onFullScreen(setFullscreen);
   }, []);
-
-  useEffect(() => {
-    const views = getSessionViews(activitySessions, agents, "all", activityNow);
-    if (activeSessionKey && views.some((view) => view.session.key === activeSessionKey)) return;
-    setActiveSessionKey(views[0]?.session.key ?? null);
-  }, [activeSessionKey, activityNow, activitySessions, agents]);
 
   useEffect(() => {
     if (!window.api?.canvas) return;
@@ -257,16 +246,112 @@ export default function App() {
     return () => { stopLive(); stopTodo(); stopApproval(); };
   }, []);
 
-  const refreshActivityStatus = useCallback(async () => {
-    if (!window.api?.activity) return;
-    setActivityStatus(await window.api.activity.status());
+  const discoverExternalProjects = useCallback(async () => {
+    const api = window.api?.externalAgent?.projects;
+    if (!api) return { ok: false, message: "项目发现不可用。" };
+    return api.discover();
   }, []);
 
-  const runActivityConfig = useCallback(async (action: "enable" | "disable", tool: ActivityTool) => {
-    if (!window.api?.activity) return;
-    const result = await window.api.activity[action]({ tools: [tool] });
-    setActivityStatus(result.status);
+  const addExternalProjects = useCallback(async (cwds: string[]) => {
+    const api = window.api?.externalAgent?.projects;
+    if (!api) return { ok: false, message: "项目发现不可用。" };
+    const result = await api.add(cwds);
+    if (result.ok && result.projects) setExternalProjects(result.projects);
+    return { ok: result.ok, ...(result.message ? { message: result.message } : {}) };
   }, []);
+
+  const removeExternalProject = useCallback(async (cwd: string) => {
+    const api = window.api?.externalAgent?.projects;
+    if (!api) return { ok: false, message: "项目不可用。" };
+    const result = await api.remove(cwd);
+    if (result.ok && result.projects) setExternalProjects(result.projects);
+    return { ok: result.ok, ...(result.message ? { message: result.message } : {}) };
+  }, []);
+
+  const loadExternalHistory = useCallback(async (cwd: string) => {
+    const api = window.api?.externalAgent?.history;
+    if (!api) return [];
+    if (externalHistory[cwd] || externalHistoryInflight.current.has(cwd)) return externalHistory[cwd] ?? [];
+    externalHistoryInflight.current.add(cwd);
+    setExternalHistoryLoading((state) => ({ ...state, [cwd]: true }));
+    try {
+      const result = await api.list({ cwd });
+      if (result.ok && result.sessions) {
+        setExternalHistory((state) => ({ ...state, [cwd]: result.sessions! }));
+        return result.sessions;
+      }
+      return [];
+    } finally {
+      externalHistoryInflight.current.delete(cwd);
+      setExternalHistoryLoading((state) => ({ ...state, [cwd]: false }));
+    }
+  }, [externalHistory]);
+
+  const openExternalHistory = useCallback(async (input: {
+    tool: ExternalAgentTool;
+    nativeSessionId: string;
+    cwd: string;
+    title?: string;
+  }) => {
+    const api = window.api?.externalAgent?.history;
+    if (!api) return { ok: false, message: "历史会话不可用。" };
+    const result = await api.open(input);
+    if (result.ok && result.session) {
+      setExternalAgents((state) =>
+        seedExternalHistory(state, result.session!, result.events ?? []),
+      );
+    }
+    return {
+      ok: result.ok,
+      ...(result.session ? { sessionId: result.session.id } : {}),
+      ...(result.message ? { message: result.message } : {}),
+    };
+  }, []);
+
+  const startExternalAgent = useCallback(async (tool: ExternalAgentTool, cwd: string, model?: string) => {
+    if (!window.api?.externalAgent) return { ok: false, message: "外部 agent 不可用。" };
+    const result = await window.api.externalAgent.start({ tool, cwd, model });
+    if (result.ok && result.session) {
+      setExternalAgents((state) => addExternalSession(state, result.session!));
+      // 启动会隐式加入项目。
+      void window.api.externalAgent.projects.list().then(setExternalProjects);
+    }
+    return { ok: result.ok, ...(result.message ? { message: result.message } : {}) };
+  }, []);
+
+  const pickExternalAgentDir = useCallback(async () => {
+    const picker = window.api?.externalAgent?.pickDir ?? window.api?.projects?.pickSourceRoot;
+    if (!picker) return undefined;
+    const result = await picker();
+    return result.canceled || !result.path ? undefined : result.path;
+  }, []);
+
+  const stopExternalAgent = useCallback(async (id: string) => {
+    return window.api?.externalAgent?.stop(id);
+  }, []);
+
+  const cancelExternalAgent = useCallback(async (id: string) => {
+    return window.api?.externalAgent?.cancel(id);
+  }, []);
+
+  const promptExternalAgent = useCallback(async (id: string, text: string) => {
+    if (!window.api?.externalAgent) return { ok: false, message: "外部 agent 不可用。" };
+    return window.api.externalAgent.prompt({ sessionId: id, text });
+  }, []);
+
+  const respondExternalAgentPermission = useCallback(
+    async (id: string, requestId: string, optionId: string | null) => {
+      return window.api?.externalAgent?.respondPermission({ sessionId: id, requestId, optionId });
+    },
+    [],
+  );
+
+  const answerExternalAgentQuestion = useCallback(
+    async (id: string, requestId: string, answers: Record<string, string[]>) => {
+      return window.api?.externalAgent?.answerQuestion({ sessionId: id, requestId, answers });
+    },
+    [],
+  );
 
   const createProject = useCallback(async (input?: { name?: string; sourceRoots?: string[] }) => {
     if (!window.api) return;
@@ -281,7 +366,7 @@ export default function App() {
   }, []);
 
   const pickProjectFolder = useCallback(async () => {
-    const picker = window.api?.projects?.pickSourceRoot ?? window.api?.acp?.pickDir;
+    const picker = window.api?.projects?.pickSourceRoot ?? window.api?.externalAgent?.pickDir;
     if (!picker) throw new Error("当前窗口未暴露目录选择器，请重启应用后再试。");
     const result = await picker();
     return result.canceled || !result.path ? undefined : result.path;
@@ -404,15 +489,25 @@ export default function App() {
     focusMessageSeq,
     treeVersion,
     bumpTreeVersion: bumpProjectTree,
-    agentCount: agents.length,
-    activitySessions,
-    agents,
-    activityStatus,
-    activeSessionKey,
-    setActiveSessionKey,
-    activityNow,
-    refreshActivityStatus,
-    runActivityConfig,
+    externalAgentSessions: externalAgents.sessions,
+    externalAgentEvents: externalAgents.events,
+    activeExternalAgentId: externalAgents.activeId,
+    setActiveExternalAgentId: (id) => setExternalAgents((state) => ({ ...state, activeId: id })),
+    pickExternalAgentDir,
+    startExternalAgent,
+    stopExternalAgent,
+    cancelExternalAgent,
+    promptExternalAgent,
+    respondExternalAgentPermission,
+    answerExternalAgentQuestion,
+    externalAgentProjects: externalProjects,
+    externalAgentHistory: externalHistory,
+    externalAgentHistoryLoading: externalHistoryLoading,
+    discoverExternalProjects,
+    addExternalProjects,
+    removeExternalProject,
+    loadExternalHistory,
+    openExternalHistory,
     createChatBranch,
     returnToBranchSource,
     settingsSection: activeSettingsSection,

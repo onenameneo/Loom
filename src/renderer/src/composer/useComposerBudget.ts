@@ -6,12 +6,14 @@ export function useComposerBudget(
   nodeId: string,
   preview: ComposerBudgetPreviewInput,
   refreshKey = "",
+  enabled = true,
 ) {
   const [budget, setBudget] = useState<NodeBudget | null>(null);
   const [pending, setPending] = useState(false);
   const revisionRef = useRef(0);
 
   useEffect(() => {
+    if (!enabled) return;
     const revision = ++revisionRef.current;
     const timer = window.setTimeout(() => {
       const api = window.api?.canvas;
@@ -30,7 +32,7 @@ export function useComposerBudget(
       });
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [nodeId, preview, refreshKey]);
+  }, [enabled, nodeId, preview, refreshKey]);
 
   return { budget, pending };
 }

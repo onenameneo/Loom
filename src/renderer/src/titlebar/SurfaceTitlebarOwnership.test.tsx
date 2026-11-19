@@ -41,15 +41,6 @@ function surfaceCtx(): SurfaceCtx {
     setSessionMode: vi.fn(),
     treeVersion: 0,
     bumpTreeVersion: vi.fn(),
-    agentCount: 0,
-    activitySessions: [],
-    agents: [],
-    activityStatus: null,
-    activeSessionKey: null,
-    setActiveSessionKey: vi.fn(),
-    activityNow: Date.now(),
-    refreshActivityStatus: vi.fn(async () => {}),
-    runActivityConfig: vi.fn(async () => {}),
   };
 }
 
@@ -106,46 +97,6 @@ describe("surface titlebar ownership", () => {
 
     expect(titlebarHooks.useTitlebarContext).toHaveBeenCalledTimes(1);
     expect(titlebarHooks.useTitlebarActions).toHaveBeenCalledTimes(1);
-    expect(titlebarHooks.useTitlebar).not.toHaveBeenCalled();
-  });
-
-  it("opens MonitorPanel activity config through the shared modal shell", async () => {
-    const ctx = surfaceCtx();
-    render(<MonitorPanel ctx={ctx} />);
-    render(<>{titlebarHooks.useTitlebarActions.mock.calls[0][0]}</>);
-
-    fireEvent.click(screen.getByRole("button", { name: "活动流配置" }));
-
-    await waitFor(() => expect(screen.getByRole("dialog", { name: "活动流接入" })).toBeTruthy());
-    expect(document.body.querySelector(".settings-dialog-content")).toBeTruthy();
-    expect(document.body.querySelector(".dlg-overlay")).toBeTruthy();
-    expect(document.body.querySelector(".activity-modal")).toBeNull();
-    expect(ctx.refreshActivityStatus).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps MonitorPanel's action registration stable through an unrelated rerender", () => {
-    const now = Date.now();
-    const ctx = surfaceCtx();
-    ctx.activityNow = now;
-    ctx.agents = [{ pid: 1, tool: "codex", cwd: "/workspace", startedAt: now, cpu: 0, status: "running" }];
-    ctx.activitySessions = [{
-      key: "codex:session-1",
-      tool: "codex",
-      sessionId: "session-1",
-      cwd: "/workspace",
-      lastActiveAt: now,
-      eventCount: 0,
-      events: [],
-    }];
-
-    const view = render(<MonitorPanel ctx={ctx} />);
-    expect(titlebarHooks.useTitlebarContext).toHaveBeenCalledTimes(1);
-    expect(titlebarHooks.useTitlebarActions).toHaveBeenCalledTimes(1);
-    const actions = titlebarHooks.useTitlebarActions.mock.calls[0][0];
-
-    view.rerender(<MonitorPanel ctx={{ ...ctx, activityNow: now + 1_000 }} />);
-    expect(titlebarHooks.useTitlebarActions).toHaveBeenCalledTimes(2);
-    expect(titlebarHooks.useTitlebarActions.mock.calls[1][0]).toBe(actions);
     expect(titlebarHooks.useTitlebar).not.toHaveBeenCalled();
   });
 

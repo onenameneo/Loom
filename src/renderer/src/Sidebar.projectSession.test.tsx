@@ -30,15 +30,6 @@ function ctx(): SurfaceCtx {
     setSessionMode: vi.fn(),
     treeVersion: 0,
     bumpTreeVersion: vi.fn(),
-    agentCount: 0,
-    activitySessions: [],
-    agents: [],
-    activityStatus: null,
-    activeSessionKey: null,
-    setActiveSessionKey: vi.fn(),
-    activityNow: 1,
-    refreshActivityStatus: vi.fn(async () => {}),
-    runActivityConfig: vi.fn(async () => {}),
   };
 }
 

@@ -5,9 +5,8 @@ import { randomUUID } from "node:crypto";
 import { dbPath, SqliteStore } from "./store/sqliteStore";
 import type { Store } from "./store/store";
 import { registerCanvas } from "./canvas";
-import { registerMonitor } from "./monitor";
-import { registerAcp } from "./acp";
-import { registerCollector } from "./collector";
+import { registerExternalAgents } from "./externalAgents/ipc";
+import { cleanupLegacyHooks } from "./legacyHooks";
 import {
   accessSources,
   keyStorageKind,
@@ -47,9 +46,7 @@ import { createRuntimeModelsFromRegistry } from "./modelConfig/runtimeModels";
 let win: BrowserWindow | null = null;
 let store: Store;
 let canvas: ReturnType<typeof registerCanvas> | null = null;
-let monitor: ReturnType<typeof registerMonitor> | null = null;
-let acp: ReturnType<typeof registerAcp> | null = null;
-let collector: ReturnType<typeof registerCollector> | null = null;
+let externalAgents: ReturnType<typeof registerExternalAgents> | null = null;
 let memory: MemoryRuntimeService | null = null;
 let menuLocale: "zh-CN" | "en" = app.getLocale().toLowerCase().startsWith("en") ? "en" : "zh-CN";
 let mcpIpcDispose: (() => void) | undefined;
@@ -477,9 +474,7 @@ function createWindow() {
     event.preventDefault();
     editableContextMenu.popup({ window: windowRef, frame: params.frame ?? undefined });
   });
-  if (store && !monitor) monitor = registerMonitor({ getWin: () => win, store });
-  if (store && !acp) acp = registerAcp({ getWin: () => win, store });
-  if (store && !collector) collector = registerCollector({ getWin: () => win, store });
+  if (store && !externalAgents) externalAgents = registerExternalAgents({ getWin: () => win, store });
   win.on("ready-to-show", () => {
     win?.show();
     void refreshModelsDevCatalog({ homeDir: app.getPath("home") }).then((result) => {
@@ -499,12 +494,8 @@ function createWindow() {
   win.webContents.on("destroyed", () => markRendererNotReady(windowRef));
   win.on("closed", () => {
     markRendererNotReady(windowRef);
-    collector?.stop();
-    collector = null;
-    acp?.stop();
-    acp = null;
-    monitor?.stop();
-    monitor = null;
+    void externalAgents?.stop();
+    externalAgents = null;
     win = null;
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -519,6 +510,7 @@ app.whenReady().then(() => {
   // 开发态更新 Dock 图标（正式包由 electron-builder 写入 bundle，无需此调用）
   if (process.platform === "darwin" && developmentIcon) app.dock?.setIcon(developmentIcon);
   store = new SqliteStore(dbPath(app.getPath("userData")));
+  cleanupLegacyHooks(app.getPath("home"));
   memory = createMemoryRuntime({
     getWin: () => win,
     homeDir: app.getPath("home"),
@@ -530,9 +522,7 @@ app.whenReady().then(() => {
   applyThemeSource();
   fileArtifacts = new FileArtifactRegistry();
   canvas = registerCanvas({ getWin: () => win, store, userDataDir: app.getPath("userData"), homeDir: app.getPath("home"), memory, fileArtifacts, getLocale: () => menuLocale });
-  monitor = registerMonitor({ getWin: () => win, store });
-  acp = registerAcp({ getWin: () => win, store });
-  collector = registerCollector({ getWin: () => win, store });
+  externalAgents = registerExternalAgents({ getWin: () => win, store });
   registerIpc();
   buildMenu();
   createWindow();
@@ -545,12 +535,8 @@ app.on("before-quit", () => {
   mcpIpcDispose?.();
   mcpIpcDispose = undefined;
   void canvas?.closeMcp();
-  collector?.stop();
-  collector = null;
-  acp?.stop();
-  acp = null;
-  monitor?.stop();
-  monitor = null;
+  void externalAgents?.stop();
+  externalAgents = null;
 });
 
 app.on("window-all-closed", () => {

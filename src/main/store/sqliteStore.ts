@@ -31,6 +31,7 @@ import { isThinkingLevel, type ThinkingLevel } from "../modelConfig/thinkingLeve
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { FrozenNodeContext } from "../agent/core/context";
 import type { TodoPlanSnapshot } from "../agent/core/todoPlan";
+import type { ExternalAgentProject, ExternalAgentSessionRecord } from "../../common/externalAgents";
 
 type ProjectRow = {
   id: string;
@@ -51,6 +52,52 @@ type SessionRow = {
   order: number;
   meta: string | null;
 };
+
+type ExternalAgentSessionRow = {
+  id: string;
+  tool: string;
+  native_session_id: string;
+  cwd: string;
+  model: string | null;
+  title: string | null;
+  source: string | null;
+  project_cwd: string | null;
+  status: string;
+  created_at: number;
+  updated_at: number;
+};
+
+function toExternalAgentSession(row: ExternalAgentSessionRow): ExternalAgentSessionRecord {
+  return {
+    id: row.id,
+    tool: row.tool === "codex" ? "codex" : "claude",
+    nativeSessionId: row.native_session_id,
+    cwd: row.cwd,
+    ...(row.model ? { model: row.model } : {}),
+    ...(row.title ? { title: row.title } : {}),
+    source: row.source === "history" ? "history" : "loom",
+    projectCwd: row.project_cwd || row.cwd,
+    status: row.status as ExternalAgentSessionRecord["status"],
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+type ExternalAgentProjectRow = {
+  cwd: string;
+  name: string;
+  created_at: number;
+  last_seen_at: number;
+};
+
+function toExternalAgentProject(row: ExternalAgentProjectRow): ExternalAgentProject {
+  return {
+    cwd: row.cwd,
+    name: row.name,
+    createdAt: row.created_at,
+    lastSeenAt: row.last_seen_at,
+  };
+}
 
 type NodeRow = {
   id: string;
@@ -706,6 +753,110 @@ export class SqliteStore implements Store {
         "INSERT INTO approval_policies(tool_name, target, created_at) VALUES (?, ?, ?) ON CONFLICT(tool_name, target) DO NOTHING",
       )
       .run(toolName, target, Date.now());
+  }
+
+  listExternalAgentProjects(): ExternalAgentProject[] {
+    const rows = this.db
+      .prepare("SELECT cwd, name, created_at, last_seen_at FROM external_agent_projects ORDER BY last_seen_at DESC")
+      .all() as ExternalAgentProjectRow[];
+    return rows.map(toExternalAgentProject);
+  }
+
+  upsertExternalAgentProject(project: ExternalAgentProject): void {
+    this.db
+      .prepare(
+        `INSERT INTO external_agent_projects(cwd, name, created_at, last_seen_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(cwd) DO UPDATE SET
+           name = excluded.name,
+           last_seen_at = excluded.last_seen_at`,
+      )
+      .run(project.cwd, project.name, project.createdAt, project.lastSeenAt);
+  }
+
+  deleteExternalAgentProject(cwd: string): void {
+    this.db.prepare("DELETE FROM external_agent_projects WHERE cwd = ?").run(cwd);
+  }
+
+  listExternalAgentSessions(): ExternalAgentSessionRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, tool, native_session_id, cwd, model, title, source, project_cwd, status, created_at, updated_at
+         FROM external_agent_sessions ORDER BY updated_at DESC`,
+      )
+      .all() as ExternalAgentSessionRow[];
+    return rows.map(toExternalAgentSession);
+  }
+
+  getExternalAgentSession(id: string): ExternalAgentSessionRecord | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT id, tool, native_session_id, cwd, model, title, source, project_cwd, status, created_at, updated_at
+         FROM external_agent_sessions WHERE id = ?`,
+      )
+      .get(id) as ExternalAgentSessionRow | undefined;
+    return row ? toExternalAgentSession(row) : undefined;
+  }
+
+  saveExternalAgentSession(record: ExternalAgentSessionRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO external_agent_sessions(id, tool, native_session_id, cwd, model, title, source, project_cwd, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           tool = excluded.tool,
+           native_session_id = excluded.native_session_id,
+           cwd = excluded.cwd,
+           model = excluded.model,
+           title = excluded.title,
+           source = excluded.source,
+           project_cwd = excluded.project_cwd,
+           status = excluded.status,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        record.id,
+        record.tool,
+        record.nativeSessionId,
+        record.cwd,
+        record.model ?? null,
+        record.title ?? null,
+        record.source,
+        record.projectCwd,
+        record.status,
+        record.createdAt,
+        record.updatedAt,
+      );
+  }
+
+  updateExternalAgentSession(
+    id: string,
+    patch: Partial<Omit<ExternalAgentSessionRecord, "id" | "createdAt">>,
+  ): void {
+    const columns: Record<string, string> = {
+      tool: "tool",
+      nativeSessionId: "native_session_id",
+      cwd: "cwd",
+      model: "model",
+      title: "title",
+      source: "source",
+      projectCwd: "project_cwd",
+      status: "status",
+      updatedAt: "updated_at",
+    };
+    const entries = Object.entries(patch).filter(
+      (entry): entry is [string, string | number] =>
+        columns[entry[0]] !== undefined && (typeof entry[1] === "string" || typeof entry[1] === "number"),
+    );
+    if (!entries.length) return;
+    const assignments = entries.map(([key]) => `${columns[key]} = ?`).join(", ");
+    this.db
+      .prepare(`UPDATE external_agent_sessions SET ${assignments} WHERE id = ?`)
+      .run(...entries.map(([, value]) => value), id);
+  }
+
+  deleteExternalAgentSession(id: string): void {
+    this.db.prepare("DELETE FROM external_agent_sessions WHERE id = ?").run(id);
   }
 
   private toNode(row: NodeRow): NodeRecord {

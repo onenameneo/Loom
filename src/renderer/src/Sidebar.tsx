@@ -1,31 +1,19 @@
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
-import { Bot, Check, ChevronDown, ChevronRight, Folder, FolderOpen, PanelTopClose, Pencil, Pin, Terminal, Trash2 } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Folder, FolderOpen, PanelTopClose, Pencil, Pin, Trash2 } from "lucide-react";
 import { useShallow } from "zustand/shallow";
-import type { ActivityTool, AgentProc, CanvasNodeDto, ProjectMeta, SessionMeta, SettingsPayload } from "./env";
+import type { CanvasNodeDto, ProjectMeta, SessionMeta, SettingsPayload } from "./env";
 import { publishNodeUpdate, subscribeNodeUpdates } from "./canvas/nodeUpdates";
 import { IconMoon, IconPlus, IconSun } from "./icons";
 import { DEFAULT_ROOT_TITLE, DEFAULT_BRANCH_TITLE } from "../../common/titleDefaults";
 import loomIconUrl from "../../../build/icon.png";
-import {
-  agentTitle,
-  formatDuration,
-  formatRelative,
-  getSessionViews,
-  isDarwinRenderer,
-  kindLabel,
-  livenessLabel,
-  matchesAgentSession,
-  sessionTitle,
-  TOOL_SHORT_LABEL,
-  SURFACES,
-  type SurfaceCtx,
-} from "./surfaces";
+import { SURFACES, type SurfaceCtx } from "./surfaces";
 import { ConfirmDialog, RenameDialog, Tip } from "./ui/dialogs";
 import { cn } from "./ui/styles";
 import { selectProjects, selectSessionsForProject, useWorkspaceStore } from "./workspace/store";
 import { useI18n } from "./i18n/I18nProvider";
 import { localizedNodeTitle, localizedSessionTitle } from "./i18n/titleLabels";
 import { SettingsNav } from "./settings/SettingsNav";
+import { WorkstationProjects } from "./workbench/WorkstationProjects";
 
 const SIDEBAR_PROJECT_EXPANSION_KEY = "loom:sidebar:expanded-projects";
 const SIDEBAR_SESSION_EXPANSION_KEY = "loom:sidebar:expanded-sessions";
@@ -349,81 +337,6 @@ export default function Sidebar({
     onCreateSession?.(projectId);
   }, [onCreateSession]);
 
-  const agentTools: ActivityTool[] = ["claude", "codex"];
-  const sessionViews = getSessionViews(ctx.activitySessions, ctx.agents, "all", ctx.activityNow);
-  const supportedMonitor = isDarwinRenderer();
-  const unconnectedAgents = supportedMonitor
-    ? ctx.agents
-        .filter((agent) => !ctx.activitySessions.some((session) => matchesAgentSession(agent, session)))
-        .sort((a, b) => b.startedAt - a.startedAt)
-    : [];
-
-  const renderAgentGroup = (tool: ActivityTool) => {
-    const groupId = `agent:${tool}`;
-    const isExp = expanded.has(groupId);
-    const sessions = sessionViews.filter((view) => view.session.tool === tool);
-    const agents = unconnectedAgents.filter((agent) => agent.tool === tool);
-    const ToolIcon = tool === "claude" ? Bot : Terminal;
-    const count = sessions.length + agents.length;
-    // 两组固定常显，让「有哪些工具」的结构一目了然；空组给一行提示。
-    return (
-      <Fragment key={tool}>
-        <button className="sb-label sb-agent-label flex cursor-pointer items-center gap-loom-2 border-0 bg-transparent px-[9px] pb-[6px] pt-loom-4 text-[10px] font-medium uppercase tracking-[0.6px] text-loom-faint" onClick={() => toggleExpand(groupId)}>
-          {isExp ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          <ToolIcon size={13} />
-          <span>{TOOL_SHORT_LABEL[tool]}</span>
-          {count > 0 && <span className="sb-agent-count">{count}</span>}
-        </button>
-        {isExp && (
-          <div className="sb-agent-group">
-            {sessions.map(({ session, liveness }) => (
-              <button
-                key={session.key}
-                className={`sb-agent-session ${ctx.activeSessionKey === session.key ? "active" : ""} ${liveness === "active" ? "live" : ""}`}
-                onClick={() => {
-                  ctx.setActiveSessionKey(session.key);
-                  setSurface("observatory");
-                }}
-                title={session.cwd || sessionTitle(session)}
-              >
-                <span className={`state-dot ${liveness}`} />
-                <span className="sb-agent-body">
-                  <span className="sb-agent-row">
-                    <span className="sb-agent-name">{sessionTitle(session)}</span>
-                    <span className="sb-agent-time">{formatRelative(session.lastActiveAt, ctx.activityNow)}</span>
-                  </span>
-                  <span className="sb-agent-sub">
-                    <span className={`sb-agent-state ${liveness}`}>{livenessLabel(liveness, t)}</span>
-                    <span className="sb-agent-last">{kindLabel(session.events[session.events.length - 1]?.kind ?? "notification", t)}</span>
-                  </span>
-                </span>
-              </button>
-            ))}
-            {agents.map((agent: AgentProc) => (
-              <div
-                className="sb-agent-session muted"
-                key={agent.pid}
-                title={`${agent.cwd || agentTitle(agent)} · ${t("nav.unconnectedRestart")}`}
-              >
-                <span className="state-dot ended" />
-                <span className="sb-agent-body">
-                  <span className="sb-agent-row">
-                    <span className="sb-agent-name">{agentTitle(agent)}</span>
-                    <span className="sb-agent-time">{formatDuration(agent.startedAt, ctx.activityNow)}</span>
-                  </span>
-                  <span className="sb-agent-sub">
-                    <span className="sb-agent-state">{t("nav.unconnected")}</span>
-                  </span>
-                </span>
-              </div>
-            ))}
-            {count === 0 && <div className="sb-agent-empty">{t("nav.noSessions")}</div>}
-          </div>
-        )}
-      </Fragment>
-    );
-  };
-
   const renderProject = (w: ProjectMeta) => {
     const isProjectExpanded = projectExpanded.has(w.id);
     const projectSessions = (sessionIdsByProjectId[w.id] ?? [])
@@ -638,12 +551,9 @@ export default function Sidebar({
       )}
 
       {activeSurface === "observatory" && (
-        <>
-          {agentTools.map(renderAgentGroup)}
-          {sessionViews.length === 0 && unconnectedAgents.length === 0 && (
-            <div className="sb-hint px-[9px] pb-[6px] pt-[2px] text-[11px] text-loom-faint">{t("nav.noActivity")}</div>
-          )}
-        </>
+        <div className="min-h-0 w-full flex-1 overflow-auto pb-loom-2">
+          <WorkstationProjects ctx={ctx} onOpen={() => setSurface("observatory")} />
+        </div>
       )}
 
       {activeSurface === "settings" && ctx.setSettingsSection && (

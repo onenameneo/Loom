@@ -17,8 +17,9 @@
 - 关键动作：在回复里**划选片段 → 岔出新子节点 → 自动连线回出处**。
 - 一张画布 = 一个可命名保存的「研究会话」。
 
-**面 ③ 本地 Agent 观察哨**（指挥塔）
-- **被动观察**本地 Codex / Claude Code 的状态（工作/等待/完成）并通知你，不抢占你的终端用法。
+**面 ③ 本地 Agent 工作站**（指挥塔）
+- **Loom 启动的会话**走 provider 原生协议（Claude Agent SDK / `codex app-server`），可直接对话、流式查看、批准与中断。
+- **终端里的外部 agent**通过读取本机会话历史做只读预览（Claude Code / Codex），不注入 hooks、不扫描进程。
 
 **能力层**（让它真是「agent」，纳入规划、P3 落地）：工具/MCP、跨会话长期记忆、可选主动/定时任务。
 
@@ -28,7 +29,7 @@
 | 决策 | 选择 | 理由 |
 |---|---|---|
 | 分支上下文语义 | **片段 + 可手动挂载祖先** | 默认清爽发散；需要连续深挖时一键挂载祖先链 |
-| 观察哨定位 | **只被动观察** | 符合「关注正在工作的 agent」；ACP 是启动/托管协议，旁观终端会话要靠 hooks/日志 |
+| 工作站定位 | **托管会话 + 外部观测双轨** | Loom 启动的会话要能控制（对话/批准/中断/恢复）；终端里别人跑的 agent 仍只能被动观测 |
 | 能力层 | 纳入规划，P3 做 | 架构现在就留好位置 |
 | 画布引擎 | **React Flow**（无头 + 自定义皮肤） | 富 DOM 聊天节点 + 划词选中最搭；tldraw 会与此刚需打架 |
 | agent 底子 | **pi-mono**（`pi-ai` + `pi-agent-core`） | 现成的多provider LLM API + agent loop + 工具 + `transformContext`/`convertToLlm` 接缝 |
@@ -48,11 +49,12 @@
 │   └ 自定义 convertToLlm  ← 画布上下文装配 ★              │
 │ SQLite: 画布图谱 / 节点 / 消息 / 记忆 / agent 事件        │
 │ 事件总线 · 通知中心（去重 / 点击聚焦 / 多 agent 聚合）     │
-│ 观察器: ClaudeCode hooks + Codex 日志 tail             │
+│ Loom 会话: Claude Agent SDK / codex app-server         │
+│ 终端会话: 读取本地会话历史（只读预览）                    │
 │ (P3) 记忆: gbrain CLI，或自研 sqlite-vec               │
 └─────────────────────────────────────────────────────┘
-      ▲hooks 事件            ▲tail *.jsonl
- 你终端里的 Claude Code   你终端里的 Codex
+      ▲ 本地会话历史（只读）
+ 你终端里的 Claude Code / Codex
 ```
 **安全姿态**：API key、工具执行、文件访问全在主进程；renderer 纯视图。
 
@@ -89,11 +91,11 @@ gbrain = PGLite/Supabase(pgvector) + 向量嵌入 + 语义检索，以 CLI + MCP
 - 模式照抄：事实/会话摘要 embedding 入本地向量库，按语义召回注入上下文。
 - 接法：pi 不原生 MCP → 把 `gbrain search/query` 当 CLI 工具给 agent 调（或自研 sqlite-vec 轻量版）。
 
-## 观察哨（P2，被动）
-- **Claude Code**：首次运行帮写全局 hooks（`Notification`/`Stop`/`PreToolUse`）→ 事件进总线。
-- **Codex**：`notify` + tail `~/.codex/sessions/**/rollout-*.jsonl` 推断 工作/等待/完成。
+## 工作站（P2/P5）
+- **Loom 会话**：主进程驱动 Claude Agent SDK 与 `codex app-server`，持久化原生 session id，支持对话、流式、权限、中断、恢复。
+- **终端里的会话**：按需读取本机 Claude Code / Codex 会话历史，只读预览；旧的 hooks / 进程探测链路已移除。
 - 系统通知：去重、点击聚焦对应会话、多 agent 聚合面板。
-- 注意：JSONL schema 半公开、可能随版本变——**防御式解析**。
+- 注意：外部链路 schema 半公开、可能随版本变——**防御式解析**；协议链路要做版本守卫。
 
 ## 技术栈
 Electron · React · React Flow(@xyflow/react) · TypeScript · pi-mono(`@earendil-works/pi-ai` + `@earendil-works/pi-agent-core`) · SQLite · Claude API · (P3) gbrain。字体 Geist/Geist Mono/Noto Sans SC（免费）。
@@ -109,9 +111,9 @@ Electron · React · React Flow(@xyflow/react) · TypeScript · pi-mono(`@earend
 - **P0 · 骨架**（已完成）：Electron + React + pi 打通，单节点聊天，套上 DESIGN.md。
 - **P1 · App Shell + 持久化基座**（openspec: `app-shell`）：两面侧栏导航 + 会话管理 + 设置(接入/外观) + 窗口 chrome + SQLite 基座。先立骨架。
 - **P2 · 画布引擎**（openspec: `canvas-branching-context`）：React Flow 画布 + 片段分支（含手动挂载）+ **自定义 convertToLlm 上下文引擎**，插进 shell 会话面、用 shell 存储。
-- **P3 · 工作站（原「观察哨」，已完成）**（openspec: `agent-monitor`）：被动感知本地在跑的 Codex/Claude Code。实现走**进程表扫描**（`ps` 枚举 + 启发式过滤 + `lsof` 取 cwd + 快照 diff + 系统通知），**只读进程元数据、不读会话内容**。比原设想（hooks/日志 tail）更轻、零侵入。
+- **P3 · 工作站（原「观察哨」，已完成；P5 重构）**（openspec: `agent-monitor`）：曾用进程表扫描（`ps` + `lsof`）被动感知本地 agent，**该链路已在 P5 移除**；现在统一走协议驱动的 Loom 会话 + 本地会话历史只读预览。
 - **P4 · 能力层**：工具/MCP + 记忆（gbrain CLI）+ 打磨。上下文 checkpoint 压缩已先行落入能力层基础设施；发布前仍需真实 Electron/模型长会话 smoke（mounted ancestors、checkpoint inspection、restart recovery、overflow retry）。
-- **P5 · 本地 agent 驱动（构想，待定）**：在 Loom 里**主动驱动**本地 Codex/Claude Code 对话——不是接管已在跑的 TUI（做不到），而是由主进程 `spawn` 一个 **headless 协议**子进程收发结构化流：Claude Code 走 `--input/--output-format stream-json`（或官方 Agent SDK）、Codex 走 `codex app-server`（JSON-RPC）；用 **ACP**（Zed 的 Agent Client Protocol）做跨 agent 统一层。此后「节点大脑」可选 pi 或外部 agent，Loom 从思考台升级为**多 agent 编排台**。硬骨头：认证走 CLI 自身登录（不用我们的 key）、**工具批准 UI**（agent 会真读写文件/跑命令，`--permission-prompt-tool stdio`）、每会话绑目录 + 子进程生命周期。MVP：先接**一个** agent（倾向 Codex app-server）+ 目录绑定 + 流式渲染 + 权限弹窗，跑通再抽象 ACP、接第二个。（证据：工作站扫到的 VSCode `claude … --output-format stream-json` 与被过滤的 `codex app-server` 正是这两条协议。）
+- **P5 · 本地 agent 驱动（进行中，openspec: `agent-protocol-integration`）**：在 Loom 里**主动驱动**本地 Codex/Claude Code 对话——不是接管已在跑的 TUI（做不到），而是由主进程 `spawn` 一个 **headless 协议**子进程收发结构化流：Claude Code 走 `--input/--output-format stream-json`（或官方 Agent SDK）、Codex 走 `codex app-server`（JSON-RPC）；用 **ACP**（Zed 的 Agent Client Protocol）做跨 agent 统一层。此后「节点大脑」可选 pi 或外部 agent，Loom 从思考台升级为**多 agent 编排台**。硬骨头：认证走 CLI 自身登录（不用我们的 key）、**工具批准 UI**（agent 会真读写文件/跑命令，`--permission-prompt-tool stdio`）、每会话绑目录 + 子进程生命周期。MVP：先接**一个** agent（倾向 Codex app-server）+ 目录绑定 + 流式渲染 + 权限弹窗，跑通再抽象 ACP、接第二个。（证据：工作站扫到的 VSCode `claude … --output-format stream-json` 与被过滤的 `codex app-server` 正是这两条协议。）
 
 ## 项目要沉淀的能力
 扩展真实 agent runtime 的上下文管线（分支上下文）· 本地 agent 可观测性（ACP 调研 → hooks/日志）· 向量记忆（gbrain）· MCP/工具 · 干净的 Electron 安全架构 · 自建设计系统（双层 token）。

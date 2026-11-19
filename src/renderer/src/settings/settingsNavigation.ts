@@ -2,7 +2,6 @@ import {
   Bot,
   Brain,
   Cpu,
-  MonitorCog,
   Palette,
   ShieldCheck,
   Sparkles,
@@ -12,7 +11,6 @@ import type { TranslationKey } from "../i18n/I18nProvider";
 
 export type SettingsSectionId =
   | "appearance"
-  | "workstation"
   | "models"
   | "permissions"
   | "memory"
@@ -49,7 +47,6 @@ export const SETTINGS_NAV_GROUPS: SettingsSectionGroup[] = [
     labelKey: "settings.sectionGeneral",
     sections: [
       section("appearance", "general", "settings.appearance", "settings.appearanceHelp", Palette),
-      section("workstation", "general", "settings.workstation", "settings.workstationHelp", MonitorCog),
     ],
   },
   {

@@ -3,7 +3,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isDarwinRenderer, SettingsPanel, SURFACES, type SurfaceCtx } from "./surfaces";
+import { SettingsPanel, SURFACES, type SurfaceCtx } from "./surfaces";
 import { TitlebarProvider } from "./titlebar/Titlebar";
 import type { SettingsSectionId } from "./settings/settingsNavigation";
 import type { McpSafeServerDto } from "../../common/mcp";
@@ -62,15 +62,6 @@ function settingsTestContext(section: SettingsSectionId = "mcp"): SurfaceCtx {
     setSessionMode: vi.fn(),
     treeVersion: 0,
     bumpTreeVersion: vi.fn(),
-    agentCount: 0,
-    activitySessions: [],
-    agents: [],
-    activityStatus: null,
-    activeSessionKey: null,
-    setActiveSessionKey: vi.fn(),
-    activityNow: 0,
-    refreshActivityStatus: vi.fn(async () => undefined),
-    runActivityConfig: vi.fn(async () => undefined),
     settings: {
       access: { provider: "anthropic", baseUrl: "", model: "" },
       appearance: { theme: "light", density: "comfortable" },
@@ -117,9 +108,7 @@ describe("ProjectPanel empty creation state", () => {
       projects: [], sessions: [], activeProjectId: null, activeSessionId: null,
       openCreateProject, createSession: vi.fn(), goSettings: vi.fn(), reloadSettings: vi.fn(),
       theme: "light", setActiveNodeId: vi.fn(), sessionMode: null, setSessionMode: vi.fn(),
-      treeVersion: 0, bumpTreeVersion: vi.fn(), agentCount: 0, activitySessions: [], agents: [],
-      activityStatus: null, activeSessionKey: null, setActiveSessionKey: vi.fn(), activityNow: 0,
-      refreshActivityStatus: vi.fn(async () => undefined), runActivityConfig: vi.fn(async () => undefined), settings: null,
+      treeVersion: 0, bumpTreeVersion: vi.fn(), settings: null,
     } satisfies SurfaceCtx;
     const ProjectPanel = SURFACES.find((surface) => surface.id === "project")!.Panel;
 
@@ -138,9 +127,7 @@ describe("ProjectPanel empty creation state", () => {
       activeSessionId: null,
       openCreateProject: vi.fn(), createSession, goSettings: vi.fn(), reloadSettings: vi.fn(),
       theme: "light", setActiveNodeId: vi.fn(), sessionMode: null, setSessionMode: vi.fn(),
-      treeVersion: 0, bumpTreeVersion: vi.fn(), agentCount: 0, activitySessions: [], agents: [],
-      activityStatus: null, activeSessionKey: null, setActiveSessionKey: vi.fn(), activityNow: 0,
-      refreshActivityStatus: vi.fn(async () => undefined), runActivityConfig: vi.fn(async () => undefined), settings: null,
+      treeVersion: 0, bumpTreeVersion: vi.fn(), settings: null,
     } satisfies SurfaceCtx;
     const ProjectPanel = SURFACES.find((surface) => surface.id === "project")!.Panel;
 
@@ -153,26 +140,6 @@ describe("ProjectPanel empty creation state", () => {
   });
 });
 
-describe("isDarwinRenderer", () => {
-  it("does not treat a mac-like browser navigator as Electron Darwin", () => {
-    Reflect.deleteProperty(window, "api");
-    Object.defineProperty(navigator, "platform", { configurable: true, value: "MacIntel" });
-
-    expect(isDarwinRenderer()).toBe(false);
-  });
-
-  it("returns true only for an explicitly injected Electron Darwin platform", () => {
-    window.api = { platform: "darwin" } as Window["api"];
-
-    expect(isDarwinRenderer()).toBe(true);
-  });
-
-  it("returns false for an explicitly injected non-Darwin platform", () => {
-    window.api = { platform: "win32" } as Window["api"];
-
-    expect(isDarwinRenderer()).toBe(false);
-  });
-});
 
 describe("SettingsPanel model registry", () => {
   it("offers a refresh-tools action for a connected MCP server", async () => {
@@ -349,15 +316,6 @@ describe("SettingsPanel model registry", () => {
       setSessionMode: vi.fn(),
       treeVersion: 0,
       bumpTreeVersion: vi.fn(),
-      agentCount: 0,
-      activitySessions: [],
-      agents: [],
-      activityStatus: null,
-      activeSessionKey: null,
-      setActiveSessionKey: vi.fn(),
-      activityNow: 0,
-      refreshActivityStatus: vi.fn(async () => undefined),
-      runActivityConfig: vi.fn(async () => undefined),
       settings: {
         access: { provider: "anthropic", baseUrl: "", model: "" },
         appearance: { theme: "system", density: "comfortable" },
@@ -476,15 +434,6 @@ describe("SettingsPanel model registry", () => {
       setSessionMode: vi.fn(),
       treeVersion: 0,
       bumpTreeVersion: vi.fn(),
-      agentCount: 0,
-      activitySessions: [],
-      agents: [],
-      activityStatus: null,
-      activeSessionKey: null,
-      setActiveSessionKey: vi.fn(),
-      activityNow: 0,
-      refreshActivityStatus: vi.fn(async () => undefined),
-      runActivityConfig: vi.fn(async () => undefined),
       settings: {
         access: { provider: "anthropic", baseUrl: "", model: "" },
         appearance: { theme: "system", density: "comfortable" },
@@ -647,15 +596,6 @@ describe("SettingsPanel model registry", () => {
       setSessionMode: vi.fn(),
       treeVersion: 0,
       bumpTreeVersion: vi.fn(),
-      agentCount: 0,
-      activitySessions: [],
-      agents: [],
-      activityStatus: null,
-      activeSessionKey: null,
-      setActiveSessionKey: vi.fn(),
-      activityNow: 0,
-      refreshActivityStatus: vi.fn(async () => undefined),
-      runActivityConfig: vi.fn(async () => undefined),
       settings: {
         access: { provider: "anthropic", baseUrl: "", model: "" },
         appearance: { theme: "system", density: "comfortable" },
@@ -752,15 +692,6 @@ describe("SettingsPanel model registry", () => {
       setSessionMode: vi.fn(),
       treeVersion: 0,
       bumpTreeVersion: vi.fn(),
-      agentCount: 0,
-      activitySessions: [],
-      agents: [],
-      activityStatus: null,
-      activeSessionKey: null,
-      setActiveSessionKey: vi.fn(),
-      activityNow: 0,
-      refreshActivityStatus: vi.fn(async () => undefined),
-      runActivityConfig: vi.fn(async () => undefined),
       settings: {
         access: { provider: "anthropic", baseUrl: "", model: "" },
         appearance: { theme: "system", density: "comfortable" },

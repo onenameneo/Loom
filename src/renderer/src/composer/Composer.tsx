@@ -57,8 +57,10 @@ export function Composer({
   budgetRefreshKey,
   selectionNotes = [],
   onSelectionNotesChange = () => {},
+  mode = "canvas",
 }: {
   nodeId: string;
+  mode?: "canvas" | "external";
   value: string;
   onChange: (value: string) => void;
   busy: boolean;
@@ -85,6 +87,7 @@ export function Composer({
   onSelectionNotesChange?: (notes: SelectionContextNote[]) => void;
 }) {
   const { t } = useI18n();
+  const external = mode === "external";
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const pastedDraft = usePastedDraft(nodeId, value, onChange);
   const visibleValue = pastedDraft.draft.text;
@@ -131,7 +134,7 @@ export function Composer({
   const fileMentionListId = useId();
   const [isComposing, setIsComposing] = useState(false);
   const fileMentionTrigger = useMemo(() => findFileMentionTrigger(visibleValue, cursorPosition), [cursorPosition, visibleValue]);
-  const fileMentionOpen = Boolean(fileMentionTrigger && !fileMentionDismissed && !busy && !slashOpen && !isComposing);
+  const fileMentionOpen = Boolean(fileMentionTrigger && !fileMentionDismissed && !busy && !slashOpen && !isComposing && !external);
   const fileCandidateGroups = useMemo(() => {
     const roots = new Map<string, { root: string; rootName: string; directories: Map<string, FileCandidate[]> }>();
     for (const candidate of fileCandidates) {
@@ -150,7 +153,7 @@ export function Composer({
       }, [fileCandidates, t]);
 
   useEffect(() => {
-    if (!fileMentionOpen || !fileMentionTrigger || !window.api) {
+    if (external || !fileMentionOpen || !fileMentionTrigger || !window.api) {
       setFileCandidates([]);
       setFileCandidatesError(null);
       setFileCandidatesUnavailable(false);
@@ -194,7 +197,7 @@ export function Composer({
   );
 
   useEffect(() => {
-    if (!slashOpen || !visibleValue.startsWith("/model")) return;
+    if (external || !slashOpen || !visibleValue.startsWith("/model")) return;
     let alive = true;
     window.api?.canvas.models().then((items) => {
       if (alive) setModelOptions(items);
@@ -212,6 +215,7 @@ export function Composer({
   const showSlashHint = !slashHintDismissed && !value && !busy;
 
   useEffect(() => {
+    if (external) return;
     let alive = true;
     window.api?.canvas.models().then((items) => {
       if (alive) setModelOptions(items);
@@ -219,7 +223,7 @@ export function Composer({
     return () => {
       alive = false;
     };
-  }, []);
+  }, [external]);
 
   useEffect(() => {
     if (!modelOpen) return;
@@ -263,6 +267,10 @@ export function Composer({
           const file = item.getAsFile();
           if (file) files.push(file);
         }
+      }
+      if (files.length > 0 && external) {
+        event.preventDefault();
+        return;
       }
       if (files.length === 0) {
         const text = event.clipboardData.getData("text/plain");
@@ -323,7 +331,12 @@ export function Composer({
     mentions,
     selectionNotes,
   }), [activeSkills, images, mentions, selectionNotes, value]);
-  const { budget } = useComposerBudget(nodeId, budgetPreview, `${model ?? ""}:${busy ? "busy" : "idle"}:${budgetRefreshKey ?? ""}`);
+  const { budget } = useComposerBudget(
+    nodeId,
+    budgetPreview,
+    `${model ?? ""}:${busy ? "busy" : "idle"}:${budgetRefreshKey ?? ""}`,
+    !external,
+  );
 
   function selectThinkingIndex(index: number) {
     const level = thinkingOptions[index];
@@ -336,6 +349,7 @@ export function Composer({
 
   function submit() {
     const text = value.trim();
+    if (external && !text) return;
     if (busy || (!text && images.length === 0 && mentions.length === 0 && selectionNotes.length === 0)) return;
     const submittedImages = images;
     const submittedMentions = mentions;
@@ -421,7 +435,7 @@ export function Composer({
     <div className="composer-wrap nodrag flex w-full flex-col gap-loom-1 box-border">
       {topAccessory}
       <div className="composer-box relative flex w-full flex-col gap-loom-1 box-border rounded-loom-lg border border-loom-border bg-loom-surface px-3 py-loom-1 shadow-loom-composer focus-within:border-loom-accent focus-within:shadow-[0_0_0_1px_var(--accent-soft),var(--shadow-composer)]">
-        <SlashPalette
+        {!external && <SlashPalette
           ref={slashRef}
           value={slashOpen ? visibleValue : ""}
           setValue={(next) => {
@@ -439,8 +453,8 @@ export function Composer({
             setCommandError(message);
             setSlashOpen(false);
           }}
-        />
-        {activeSkills && activeSkills.length > 0 && (
+        />}
+        {!external && activeSkills && activeSkills.length > 0 && (
           <div className="composer-skills" aria-label={t("composer.enabledSkills")}>
             {activeSkills.map((skill) => (
               <span className="composer-skill" key={`${skill.sourcePath}:${skill.id}`} title={`${skill.name} · ${skill.hash}`}>
@@ -474,7 +488,7 @@ export function Composer({
             ))}
           </div>
         )}
-        {mentions.length > 0 && (
+        {!external && mentions.length > 0 && (
           <div className="composer-file-mentions" aria-label={t("composer.referencedFiles")}>
             {mentions.map((mention) => {
               const fileName = mention.path.split("/").pop() || mention.path;
@@ -496,7 +510,7 @@ export function Composer({
             })}
           </div>
         )}
-        <SelectionNotesPopover notes={selectionNotes} onChange={onSelectionNotesChange} />
+        {!external && <SelectionNotesPopover notes={selectionNotes} onChange={onSelectionNotesChange} />}
         <Popover.Root
           modal={false}
           open={fileMentionOpen}
@@ -524,13 +538,13 @@ export function Composer({
                   setCursorPosition(event.target.selectionStart);
                   setFileMentionDismissed(false);
                   setCommandError(null);
-                  setSlashOpen(next.startsWith("/"));
+                  setSlashOpen(!external && next.startsWith("/"));
                 }}
                 onSelect={(event) => setCursorPosition(event.currentTarget.selectionStart)}
                 onFocus={() => {
                   setCursorPosition(textareaRef.current?.selectionStart ?? visibleValue.length);
                   setFileMentionDismissed(false);
-                  setSlashOpen(visibleValue.startsWith("/"));
+                  setSlashOpen(!external && visibleValue.startsWith("/"));
                 }}
                 onPaste={handlePaste}
                 onBlur={() => window.setTimeout(() => setSlashOpen(false), 120)}
@@ -629,7 +643,7 @@ export function Composer({
             </Popover.Content>
           </Popover.Portal>
         </Popover.Root>
-        {showSlashHint && <div className="composer-hint mt-[-2px] select-none font-loom-mono text-[10px] text-loom-faint">{t("composer.openCommand")}</div>}
+        {!external && showSlashHint && <div className="composer-hint mt-[-2px] select-none font-loom-mono text-[10px] text-loom-faint">{t("composer.openCommand")}</div>}
         {commandError && <div className="composer-command-error text-[11px] leading-[1.35] text-loom-err" role="alert">{commandError}</div>}
         {(inputOverflows || visibleValue.includes("\n") || pastedDraft.draft.fragments.length > 0) && (
           <div className="composer-draft-tools">
@@ -664,8 +678,8 @@ export function Composer({
               event.target.value = "";
             }}
           />
-          <CommandMenu ctx={ctx} />
-          <div className="model-switcher-root nodrag" ref={modelRootRef}>
+          {!external && <CommandMenu ctx={ctx} />}
+          {!external && <div className="model-switcher-root nodrag" ref={modelRootRef}>
             <button
               type="button"
               className={`model-switcher ${modelOpen ? "is-open" : ""}`}
@@ -754,8 +768,8 @@ export function Composer({
                 </div>
               </div>
             )}
-          </div>
-          <ContextBudgetIndicator budget={budget} onCompact={onCompact} compactBusy={busy} />
+          </div>}
+          {!external && <ContextBudgetIndicator budget={budget} onCompact={onCompact} compactBusy={busy} />}
           <button
             type="button"
             className={`round-send ${busy ? "is-stop" : ""}`}
