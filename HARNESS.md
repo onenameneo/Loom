@@ -236,5 +236,5 @@ src/main/agent/tools/
 - **[定]** 记忆复用 gbrain CLI（H4），H0–H3 只留 `MemoryPort` 接缝不实现。
 - **[定]** pi 定位为 ④ 适配器（依赖倒置），核心保持 pi-agnostic。
 - **[开]** ③ 端口的粒度：务实为主——只为「会替换/需 mock」的设施设端口（LLM/Store/Approval/Http/Memory/Clock），不为一切都抽象。
-- **[开]** H2 的 fs/bash：抄 `@mariozechner/pi-coding-agent` 的 execute 逻辑（防截断/abort 成熟）但丢弃其 pi-tui 渲染，还是从零写。
-- **[参]** 最佳实践对标：pi 官方 `@mariozechner/pi-coding-agent`（`agent-session.ts` 生命周期、`tools/` 工具、`compaction/` 压缩、`CustomAgentMessages` 声明合并）。
+- **[开]** H2 的 fs/bash：抄 pi 官方 `pi-coding-agent`（`earendil-works/pi`）的 execute 逻辑（防截断/abort 成熟）但丢弃其 pi-tui 渲染，还是从零写。
+- **[参]** 最佳实践对标：pi 官方 `pi-coding-agent`（`agent-session.ts` 生命周期、`tools/` 工具、`compaction/` 压缩、`CustomAgentMessages` 声明合并）。

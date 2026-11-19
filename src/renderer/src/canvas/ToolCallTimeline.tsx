@@ -1,7 +1,7 @@
 import { ChevronRight, CircleCheck, CircleDashed, CircleX } from "lucide-react";
-import { Collapsible } from "radix-ui";
 import { useState } from "react";
 import { useI18n, type TranslationKey } from "../i18n/I18nProvider";
+import { Disclosure } from "../ui/Disclosure";
 import { toolCallSubject, type ToolCallView } from "./toolTimeline";
 
 const toolLabels: Record<string, TranslationKey> = {
@@ -62,44 +62,50 @@ export function ToolCallTimeline({ calls, density = "comfortable", onOpenChild }
         const childNodeId = call.name === "task" ? delegatedChildId(call.details) : undefined;
         const expanded = open.has(call.id);
         return (
-          <Collapsible.Root className={`tool-row tool-row--${stateLabel(call)}`} key={call.id} open={expanded} onOpenChange={(nextOpen) => {
-            setOpen((prev) => {
-              const next = new Set(prev);
-              if (nextOpen) next.add(call.id);
-              else next.delete(call.id);
-              return next;
-            });
-          }}>
-            <Collapsible.Trigger
-              className="tool-row__main nodrag"
-              type="button"
-              title={subject || call.summary || label}
-              aria-label={`${label} ${call.isError ? call.summary || subject || "" : subject || call.summary || ""}`}
-            >
-              <span className="tool-row__state">
-                <StateIcon call={call} />
-              </span>
-              <span className="tool-row__name">{label}</span>
-              <span className="tool-row__summary">{call.isError ? call.summary || subject : displaySubject || call.summary || t(call.state === "end" ? "process.done" : "process.running")}</span>
-              <ChevronRight className="tool-row__chev" size={13} aria-hidden="true" />
-            </Collapsible.Trigger>
-            <Collapsible.Content forceMount className="process-content" aria-hidden={!expanded} {...(!expanded ? { inert: "" } : {})}>
-              <div className="process-collapse" data-state={expanded ? "open" : "closed"}>
-                <div className="process-collapse__inner">
-                  <div className="tool-row__details">
-                    <div className="tool-row__meta">{call.name} · {call.id}</div>
-                    {args && <><strong>{t("process.arguments")}</strong><pre>{args}</pre></>}
-                    {details && <><strong>{t("process.output")}</strong><pre>{details}</pre></>}
-                  </div>
-                </div>
-              </div>
-            </Collapsible.Content>
-            {childNodeId && (
+          <Disclosure
+            className={`tool-row tool-row--${stateLabel(call)}`}
+            key={call.id}
+            open={expanded}
+            onOpenChange={(nextOpen) => {
+              setOpen((prev) => {
+                const next = new Set(prev);
+                if (nextOpen) next.add(call.id);
+                else next.delete(call.id);
+                return next;
+              });
+            }}
+            trigger={
+              <button
+                className="tool-row__main nodrag"
+                type="button"
+                title={subject || call.summary || label}
+                aria-label={`${label} ${call.isError ? call.summary || subject || "" : subject || call.summary || ""}`}
+              >
+                <span className="tool-row__state">
+                  <StateIcon call={call} />
+                </span>
+                <span className="tool-row__name">{label}</span>
+                <span className="tool-row__summary">{call.isError ? call.summary || subject : displaySubject || call.summary || t(call.state === "end" ? "process.done" : "process.running")}</span>
+                <ChevronRight className="tool-row__chev" size={13} aria-hidden="true" />
+              </button>
+            }
+            contentClassName="process-content"
+            afterContent={childNodeId && (
               <button className="tool-row__open-child nodrag" type="button" onClick={() => onOpenChild?.(childNodeId)}>
                 {t("process.openBranch")}
               </button>
             )}
-          </Collapsible.Root>
+          >
+            <div className="process-collapse" data-state={expanded ? "open" : "closed"}>
+              <div className="process-collapse__inner">
+                <div className="tool-row__details">
+                  <div className="tool-row__meta">{call.name} · {call.id}</div>
+                  {args && <><strong>{t("process.arguments")}</strong><pre>{args}</pre></>}
+                  {details && <><strong>{t("process.output")}</strong><pre>{details}</pre></>}
+                </div>
+              </div>
+            </div>
+          </Disclosure>
         );
       })}
     </div>

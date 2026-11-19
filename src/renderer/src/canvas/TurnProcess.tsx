@@ -1,7 +1,7 @@
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import { ChevronRight, CircleDashed, CircleX } from "lucide-react";
-import { Collapsible } from "radix-ui";
 import { useI18n } from "../i18n/I18nProvider";
+import { Disclosure } from "../ui/Disclosure";
 import { ToolCallTimeline } from "./ToolCallTimeline";
 import { toolCallSubject, type ToolTimelineMessage } from "./toolTimeline";
 
@@ -44,35 +44,41 @@ export function TurnProcess<T extends ToolTimelineMessage & { id: string | numbe
   }, [focusMessageSeq, containsFocus]);
 
   return (
-    <Collapsible.Root className={`turn-process turn-process--${density}`} open={open} onOpenChange={setOpen} data-running={running}>
-      <Collapsible.Trigger className="turn-process__trigger nodrag" type="button" aria-label={[
-        statusLabel, counts, running && !awaitingApproval ? activity : "", errors.length ? t("process.errorCount", { count: errors.length }) : "",
-      ].filter(Boolean).join(" ")}>
-        <ChevronRight className="turn-process__chevron" size={14} aria-hidden="true" />
-        {running && <CircleDashed size={13} aria-hidden="true" />}
-        <span role={running ? "status" : undefined}>{statusLabel}</span>
-        {counts && <span className="turn-process__counts">{counts}</span>}
-        {running && !awaitingApproval && <span className="turn-process__activity" title={activity}>{activity}</span>}
-        {errors.length > 0 && <span className="turn-process__error-count">{t("process.errorCount", { count: errors.length })}</span>}
-      </Collapsible.Trigger>
-      {errors.length > 0 && (
+    <Disclosure
+      className={`turn-process turn-process--${density}`}
+      open={open}
+      onOpenChange={setOpen}
+      rootProps={{ "data-running": running }}
+      trigger={
+        <button className="turn-process__trigger nodrag" type="button" aria-label={[
+          statusLabel, counts, running && !awaitingApproval ? activity : "", errors.length ? t("process.errorCount", { count: errors.length }) : "",
+        ].filter(Boolean).join(" ")}>
+          <ChevronRight className="turn-process__chevron" size={14} aria-hidden="true" />
+          {running && <CircleDashed size={13} aria-hidden="true" />}
+          <span role={running ? "status" : undefined}>{statusLabel}</span>
+          {counts && <span className="turn-process__counts">{counts}</span>}
+          {running && !awaitingApproval && <span className="turn-process__activity" title={activity}>{activity}</span>}
+          {errors.length > 0 && <span className="turn-process__error-count">{t("process.errorCount", { count: errors.length })}</span>}
+        </button>
+      }
+      afterTrigger={errors.length > 0 && (
         <div className="turn-process__errors" role="status">
           {errors.map((call) => <div key={call.id}><CircleX size={13} aria-hidden="true" /><span>{call.summary || call.name}</span></div>)}
         </div>
       )}
-      <Collapsible.Content forceMount className="process-content" aria-hidden={!open} {...(!open ? { inert: "" } : {})}>
-        <div className="process-collapse" data-state={open ? "open" : "closed"}>
-          <div className="process-collapse__inner">
-            <div className="turn-process__timeline">
-              {messages.map((message) => message.toolCall ? (
-                <ToolCallTimeline key={message.id} calls={[message.toolCall]} density={density} onOpenChild={onOpenChild} />
-              ) : (
-                <div className="turn-process__note" key={message.id}>{renderMessage(message)}</div>
-              ))}
-            </div>
+      contentClassName="process-content"
+    >
+      <div className="process-collapse" data-state={open ? "open" : "closed"}>
+        <div className="process-collapse__inner">
+          <div className="turn-process__timeline">
+            {messages.map((message) => message.toolCall ? (
+              <ToolCallTimeline key={message.id} calls={[message.toolCall]} density={density} onOpenChild={onOpenChild} />
+            ) : (
+              <div className="turn-process__note" key={message.id}>{renderMessage(message)}</div>
+            ))}
           </div>
         </div>
-      </Collapsible.Content>
-    </Collapsible.Root>
+      </div>
+    </Disclosure>
   );
 }

@@ -65,6 +65,7 @@
   --accent: var(--c-blue);
   --accent-hover: var(--c-blue-h);
   --accent-soft: rgba(1, 105, 204, 0.1);
+  --accent-line: rgba(1, 105, 204, 0.55);
   --on-accent: var(--c-white);
   --canvas-dot: rgba(20, 20, 20, 0.075);
   --edge: rgba(20, 20, 20, 0.34); /* 画布连线（默认态），选中/悬停走 accent */
@@ -125,7 +126,8 @@
   --accent: var(--c-blue-lt);
   --accent-hover: var(--c-blue-lt-h);
   --accent-soft: rgba(51, 156, 255, 0.16);
-  --on-accent: var(--c-white);
+  --accent-line: rgba(51, 156, 255, 0.6);
+  --on-accent: var(--c-ink);
   --canvas-dot: rgba(255, 255, 255, 0.065);
   --edge: rgba(255, 255, 255, 0.32); /* 画布连线（默认态），选中/悬停走 accent */
   --minimap-bg: var(--surface);

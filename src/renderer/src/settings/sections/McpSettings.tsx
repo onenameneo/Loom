@@ -1,8 +1,11 @@
-import { Pencil, Plus, Power, Radio, RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
+import { Pencil, Plus, Power, Radio, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import type { SurfaceCtx } from "../../surfaces";
 import type { McpSafeServerDto } from "../../../../common/mcp";
 import { useI18n } from "../../i18n/I18nProvider";
-import { ConfirmDialog, Modal } from "../../ui/dialogs";
+import { ConfirmDialog, Modal, ModalPanel } from "../../ui/dialogs";
+import { LoomField, LoomSelect, LoomSelectItem } from "../../ui/controls";
+import { EmptyState } from "../../ui/EmptyState";
+import { Notice } from "../../ui/Notice";
 import { buttonClassName, iconButtonClassName } from "../../ui/styles";
 import { McpKeyValueRows, McpStringRows } from "../McpRepeatableRows";
 import { McpTransportToggle } from "../McpTransportToggle";
@@ -24,11 +27,11 @@ export function McpSettings({ ctx }: { ctx: SurfaceCtx }) {
         actions={<button className={buttonClassName("primary")} type="button" onClick={() => state.openForm()}><Plus size={14} /> {t("settings.addMcp")}</button>}
       />
       {servers.length === 0 ? (
-        <div className="empty-state">
-          <div className="empty-state__title">{t("settings.noMcp")}</div>
-          <div className="empty-state__body">{t("settings.noMcpBody")}</div>
-          <button className={buttonClassName("primary")} type="button" onClick={() => state.openForm()}><Plus size={15} /> {t("settings.addMcp")}</button>
-        </div>
+        <EmptyState
+          title={t("settings.noMcp")}
+          body={t("settings.noMcpBody")}
+          action={<button className={buttonClassName("primary")} type="button" onClick={() => state.openForm()}><Plus size={15} /> {t("settings.addMcp")}</button>}
+        />
       ) : (
         <div className="connection-list settings-resource-list">
           {servers.map((server) => {
@@ -44,7 +47,7 @@ export function McpSettings({ ctx }: { ctx: SurfaceCtx }) {
                         <span className={`source-tag ${server.scope}`}>{server.scope === "project" ? (server.projectName ?? t("settings.mcpProject")) : t("settings.mcpGlobal")}</span>
                         {server.overridesGlobal && <span className="source-tag project">{t("settings.mcpOverride")}</span>}
                       </div>
-                      <div className="connection-meta">{server.config.transport.type === "stdio" ? "STDIO" : "流式 HTTP"} · {server.config.transport.displayTarget}</div>
+                      <div className="connection-meta">{server.config.transport.type === "stdio" ? t("settings.transportStdio") : t("settings.transportHttp")} · {server.config.transport.displayTarget}</div>
                     </div>
                     <span className={`status-pill ${statusClass}`}>{server.runtime.state}</span>
                   </div>
@@ -53,7 +56,7 @@ export function McpSettings({ ctx }: { ctx: SurfaceCtx }) {
                     {server.secrets.map((secret) => <span key={`${secret.source}:${secret.key}`} className={`model-chip ${secret.status === "missing" ? "empty" : ""}`}>{secret.status === "missing" ? t("settings.mcpSecretMissing") : t("settings.mcpSecretConfigured")}</span>)}
                   </div>
                   {server.runtime.tools && server.runtime.tools.length > 0 && <div className="connection-meta mt-loom-2">{server.runtime.tools.map((tool) => `${tool.exposed ? "✓" : "—"} ${tool.title ?? tool.name}`).join(" · ")}</div>}
-                  {server.runtime.diagnostics.length > 0 && <div className="warn-note">{server.runtime.diagnostics[server.runtime.diagnostics.length - 1].message}</div>}
+                  {server.runtime.diagnostics.length > 0 && <Notice>{server.runtime.diagnostics[server.runtime.diagnostics.length - 1].message}</Notice>}
                 </div>
                 <div className="settings-resource-actions">
                   <button className={iconButtonClassName()} type="button" disabled={busy} onClick={() => void state.toggle(server)} aria-label={server.config.enabled ? t("settings.mcpEnabled") : t("settings.mcpTest")} title={server.config.enabled ? t("settings.mcpEnabled") : t("settings.mcpTest")}><Power size={14} /></button>
@@ -68,46 +71,74 @@ export function McpSettings({ ctx }: { ctx: SurfaceCtx }) {
           })}
         </div>
       )}
-      {state.error && <div className="warn-note" role="alert">{state.error}</div>}
-      {state.snapshot?.diagnostics.map((diagnostic) => <div key={`${diagnostic.code}:${diagnostic.path}`} className="ok-note">{diagnostic.path}: {diagnostic.message}</div>)}
+      {state.error && <Notice role="alert">{state.error}</Notice>}
+      {state.snapshot?.diagnostics.map((diagnostic) => <Notice key={`${diagnostic.code}:${diagnostic.path}`} tone="ok">{diagnostic.path}: {diagnostic.message}</Notice>)}
 
-      <Modal open={state.formOpen} onOpenChange={(open) => { if (open || !formBusy) state.setFormOpen(open); }} ariaLabel={state.editing ? t("settings.editMcp") : t("settings.addMcp")}>
-        <div className="settings-modal__panel mcp-settings-modal__panel w-[min(960px,calc(100vw-48px))]">
-          <div className="settings-modal__head">
-            <h3 className="mcp-dialog-title">{state.editing ? t("settings.editMcp") : t("settings.addMcp")}</h3>
-            <button className={iconButtonClassName()} type="button" onClick={() => state.setFormOpen(false)} disabled={formBusy} aria-label={t("settings.close")} title={t("settings.close")}><X size={16} /></button>
-          </div>
+      <Modal open={state.formOpen} onOpenChange={state.setFormOpen} dismissDisabled={formBusy} ariaLabel={state.editing ? t("settings.editMcp") : t("settings.addMcp")}>
+        <ModalPanel
+          title={state.editing ? t("settings.editMcp") : t("settings.addMcp")}
+          titleClassName="mcp-dialog-title"
+          className="mcp-settings-modal__panel w-[min(960px,calc(100vw-48px))]"
+          showClose
+          closeDisabled={formBusy}
+        >
           <form className="mcp-form" onSubmit={(event) => { event.preventDefault(); void state.save(); }}>
             <div className="mcp-form-body">
               <section className="mcp-form-card mcp-form-card--identity">
-                <label className="field"><span>名称</span><input value={state.form.name} onChange={(event) => state.setForm((current) => ({ ...current, name: event.target.value }))} placeholder="MCP server name" autoFocus /></label>
-                <label className="field"><span>{t("settings.mcpScope")}</span><select value={state.form.scope} onChange={(event) => state.setForm((current) => ({ ...current, scope: event.target.value as typeof current.scope, projectId: event.target.value === "project" ? (ctx.activeProjectId ?? undefined) : undefined }))}>
-                  <option value="global">{t("settings.mcpGlobal")}</option>
-                  <option value="project" disabled={!ctx.activeProjectId}>{t("settings.mcpProject")}</option>
-                </select></label>
-                <div className="mcp-type-row"><span>类型</span><McpTransportToggle value={state.form.transport} onChange={(transport) => state.setForm((current) => ({ ...current, transport }))} /></div>
+                <LoomField label={t("settings.mcpName")}>
+                  <input value={state.form.name} onChange={(event) => state.setForm((current) => ({ ...current, name: event.target.value }))} placeholder="MCP server name" autoFocus />
+                </LoomField>
+                <LoomField label={t("settings.mcpScope")}>
+                  <LoomSelect
+                    value={state.form.scope}
+                    onValueChange={(value) => state.setForm((current) => ({
+                      ...current,
+                      scope: value as typeof current.scope,
+                      projectId: value === "project" ? (ctx.activeProjectId ?? undefined) : undefined,
+                    }))}
+                    ariaLabel={t("settings.mcpScope")}
+                    placeholder={t("settings.mcpScope")}
+                  >
+                    <LoomSelectItem value="global">{t("settings.mcpGlobal")}</LoomSelectItem>
+                    <LoomSelectItem value="project" disabled={!ctx.activeProjectId}>{t("settings.mcpProject")}</LoomSelectItem>
+                  </LoomSelect>
+                </LoomField>
+                <div className="mcp-type-row"><span>{t("settings.mcpType")}</span><McpTransportToggle value={state.form.transport} onChange={(transport) => state.setForm((current) => ({ ...current, transport }))} /></div>
               </section>
               <section className="mcp-form-card mcp-form-card--details">
                 <div className="mcp-form-layout">
                   {state.form.transport === "stdio" ? (
                     <>
-                      <div className="mcp-field-grid"><label className="field"><span>{t("settings.command")}</span><input value={state.form.command} onChange={(event) => state.setForm((current) => ({ ...current, command: event.target.value }))} placeholder={stdioCommandPlaceholder} /></label><label className="field"><span>{t("settings.workingDirectory")}</span><input value={state.form.cwd} onChange={(event) => state.setForm((current) => ({ ...current, cwd: event.target.value }))} placeholder="/absolute/project/path" /></label></div>
+                      <div className="mcp-field-grid">
+                        <LoomField label={t("settings.command")}><input value={state.form.command} onChange={(event) => state.setForm((current) => ({ ...current, command: event.target.value }))} placeholder={stdioCommandPlaceholder} /></LoomField>
+                        <LoomField label={t("settings.workingDirectory")}><input value={state.form.cwd} onChange={(event) => state.setForm((current) => ({ ...current, cwd: event.target.value }))} placeholder="/absolute/project/path" /></LoomField>
+                      </div>
                       <McpStringRows label={t("settings.arguments")} values={state.form.args} placeholder="-y" onChange={(args) => state.setForm((current) => ({ ...current, args }))} />
-                      <McpKeyValueRows label="环境变量" values={state.form.env} valuePlaceholder="值" onChange={(env) => state.setForm((current) => ({ ...current, env }))} />
-                      <McpKeyValueRows label="来自环境变量（高级）" values={state.form.envRefs} valuePlaceholder="环境变量名" onChange={(envRefs) => state.setForm((current) => ({ ...current, envRefs }))} />
-                      <McpStringRows label="环境变量传递" values={state.form.inheritEnv} placeholder="PATH" onChange={(inheritEnv) => state.setForm((current) => ({ ...current, inheritEnv }))} />
+                      <McpKeyValueRows label={t("settings.mcpEnvValues")} values={state.form.env} valuePlaceholder={t("settings.mcpEnvValue")} onChange={(env) => state.setForm((current) => ({ ...current, env }))} />
+                      <McpKeyValueRows label={t("settings.mcpEnvRefs")} values={state.form.envRefs} valuePlaceholder={t("settings.mcpEnvRefPlaceholder")} onChange={(envRefs) => state.setForm((current) => ({ ...current, envRefs }))} />
+                      <McpStringRows label={t("settings.mcpInheritEnv")} values={state.form.inheritEnv} placeholder="PATH" onChange={(inheritEnv) => state.setForm((current) => ({ ...current, inheritEnv }))} />
                     </>
                   ) : (
                     <>
-                      <label className="field"><span>{t("settings.endpoint")}</span><input value={state.form.url} onChange={(event) => state.setForm((current) => ({ ...current, url: event.target.value }))} placeholder="https://mcp.example.com/mcp" /></label>
+                      <LoomField label={t("settings.endpoint")}><input value={state.form.url} onChange={(event) => state.setForm((current) => ({ ...current, url: event.target.value }))} placeholder="https://mcp.example.com/mcp" /></LoomField>
                       <div className="mcp-field-grid">
-                        <label className="field"><span>认证方式</span><select value={state.form.apiKeyHeader} onChange={(event) => state.setForm((current) => ({ ...current, apiKeyHeader: event.target.value as "Authorization" | "X-Api-Key", bearerTokenEnv: event.target.value === "X-Api-Key" ? "" : current.bearerTokenEnv }))}><option value="Authorization">Bearer Token</option><option value="X-Api-Key">X-Api-Key</option></select></label>
-                        <label className="field"><span>API Key</span><input type="password" value={state.form.apiKey} onChange={(event) => state.setForm((current) => ({ ...current, apiKey: event.target.value, clearApiKey: false }))} placeholder={state.form.apiKeyConfigured ? "已配置，留空保持不变" : "粘贴 API Key"} autoComplete="new-password" /></label>
+                        <LoomField label={t("settings.mcpAuthMethod")}>
+                          <LoomSelect
+                            value={state.form.apiKeyHeader}
+                            onValueChange={(value) => state.setForm((current) => ({ ...current, apiKeyHeader: value as "Authorization" | "X-Api-Key", bearerTokenEnv: value === "X-Api-Key" ? "" : current.bearerTokenEnv }))}
+                            ariaLabel={t("settings.mcpAuthMethod")}
+                            placeholder={t("settings.mcpAuthMethod")}
+                          >
+                            <LoomSelectItem value="Authorization">Bearer Token</LoomSelectItem>
+                            <LoomSelectItem value="X-Api-Key">X-Api-Key</LoomSelectItem>
+                          </LoomSelect>
+                        </LoomField>
+                        <LoomField label={t("settings.mcpApiKey")}><input type="password" value={state.form.apiKey} onChange={(event) => state.setForm((current) => ({ ...current, apiKey: event.target.value, clearApiKey: false }))} placeholder={state.form.apiKeyConfigured ? t("settings.mcpApiKeyConfigured") : t("settings.mcpApiKeyPlaceholder")} autoComplete="new-password" /></LoomField>
                       </div>
-                      {state.form.apiKeyConfigured && <button className={buttonClassName(state.form.clearApiKey ? "default" : "danger")} type="button" onClick={() => state.setForm((current) => ({ ...current, clearApiKey: !current.clearApiKey }))}>{state.form.clearApiKey ? "取消清除 API Key" : "清除已保存的 API Key"}</button>}
-                      <label className="field"><span>高级：Bearer 令牌环境变量</span><input value={state.form.bearerTokenEnv} onChange={(event) => state.setForm((current) => ({ ...current, bearerTokenEnv: event.target.value }))} placeholder="MCP_BEARER_TOKEN" /></label>
-                      <McpKeyValueRows label="标头" values={state.form.headers} valuePlaceholder="值" onChange={(headers) => state.setForm((current) => ({ ...current, headers }))} />
-                      <McpKeyValueRows label="来自环境变量的标头" values={state.form.headerEnv} valuePlaceholder="环境变量名" onChange={(headerEnv) => state.setForm((current) => ({ ...current, headerEnv }))} />
+                      {state.form.apiKeyConfigured && <button className={buttonClassName(state.form.clearApiKey ? "default" : "danger")} type="button" onClick={() => state.setForm((current) => ({ ...current, clearApiKey: !current.clearApiKey }))}>{state.form.clearApiKey ? t("settings.mcpCancelClearApiKey") : t("settings.mcpClearApiKey")}</button>}
+                      <LoomField label={t("settings.mcpBearerEnv")}><input value={state.form.bearerTokenEnv} onChange={(event) => state.setForm((current) => ({ ...current, bearerTokenEnv: event.target.value }))} placeholder="MCP_BEARER_TOKEN" /></LoomField>
+                      <McpKeyValueRows label={t("settings.mcpHeaders")} values={state.form.headers} valuePlaceholder={t("settings.mcpValue")} onChange={(headers) => state.setForm((current) => ({ ...current, headers }))} />
+                      <McpKeyValueRows label={t("settings.mcpHeaderEnv")} values={state.form.headerEnv} valuePlaceholder={t("settings.mcpEnvRefPlaceholder")} onChange={(headerEnv) => state.setForm((current) => ({ ...current, headerEnv }))} />
                     </>
                   )}
                 </div>
@@ -116,7 +147,7 @@ export function McpSettings({ ctx }: { ctx: SurfaceCtx }) {
             <div className="mcp-form-error" role="alert" aria-live="polite">{state.error ?? ""}</div>
             <div className="mcp-form-actions"><button className={buttonClassName("primary")} type="submit" disabled={formBusy}>{formBusy ? t("settings.mcpSaving") : t("settings.mcpSave")}</button></div>
           </form>
-        </div>
+        </ModalPanel>
       </Modal>
       <ConfirmDialog open={Boolean(state.pendingRemove)} onOpenChange={(open) => { if (!open) state.setPendingRemove(null); }} title={t("settings.mcpRemove")} description={state.pendingRemove ? <>{t("settings.mcpRemoveDescription", { name: state.pendingRemove.config.name })}<div className="connection-meta">{state.pendingRemove.scope === "project" ? `${t("settings.mcpProject")}: ${state.pendingRemove.projectName ?? state.pendingRemove.projectId ?? "—"}` : t("settings.mcpGlobal")}</div></> : undefined} onConfirm={() => void state.remove()} />
       <ConfirmDialog open={Boolean(state.pendingConsent)} onOpenChange={(open) => { if (!open) state.setPendingConsent(null); }} title={t("settings.mcpConsentTitle")} description={state.pendingConsent ? <div className="grid gap-loom-2 whitespace-pre-wrap font-loom-mono text-[10.5px] text-loom-muted"><p>{t("settings.mcpConsentBody")}</p><div><strong>{t("settings.mcpScope")}:</strong> {state.pendingConsent.scope === "project" ? `${t("settings.mcpProject")} · ${state.pendingConsent.projectName ?? state.pendingConsent.projectId ?? "—"}` : t("settings.mcpGlobal")}</div><div><strong>{t("settings.mcpCommand")}:</strong> {state.pendingConsent.config.transport.command ?? state.pendingConsent.config.transport.url}</div>{state.pendingConsent.config.transport.args && <div><strong>{t("settings.mcpArgs")}:</strong> {state.pendingConsent.config.transport.args.join(" ")}</div>}{state.pendingConsent.config.transport.cwd && <div><strong>{t("settings.mcpCwd")}:</strong> {state.pendingConsent.config.transport.cwd}</div>}{state.pendingConsent.config.transport.environmentNames && <div><strong>{t("settings.mcpEnv")}:</strong> {state.pendingConsent.config.transport.environmentNames.join(", ") || "—"}</div>}{state.pendingConsent.config.transport.privilegeWarning && <div className="text-loom-warn"><strong>{state.pendingConsent.config.transport.privilegeWarning}</strong></div>}</div> : undefined} confirmLabel={t("settings.mcpConsent")} onConfirm={() => void state.consent()} />

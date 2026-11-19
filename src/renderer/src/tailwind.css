@@ -18,6 +18,7 @@
   --color-loom-accent: var(--accent);
   --color-loom-accent-hover: var(--accent-hover);
   --color-loom-accent-soft: var(--accent-soft);
+  --color-loom-accent-line: var(--accent-line);
   --color-loom-on-accent: var(--on-accent);
   --color-loom-ok: var(--ok);
   --color-loom-warn: var(--warn);

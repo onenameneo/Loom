@@ -1,8 +1,8 @@
 import { useRef, type ReactNode, type KeyboardEvent } from "react";
 import { Dialog } from "radix-ui";
 import { useI18n } from "../i18n/I18nProvider";
-import { Modal } from "./dialogs";
-import { buttonClassName } from "./styles";
+import { Modal } from "../ui/dialogs";
+import { buttonClassName } from "../ui/styles";
 
 export function TextEditorDialog({ open, onOpenChange, title, value, onChange, onKeyDown, accessory, selection, onSelectionChange, onReturnFocus }: {
   open: boolean;

@@ -16,7 +16,7 @@ import { SelectionNotesPopover } from "./SelectionContextNotes";
 import { PastedTextCards } from "./PastedTextCards";
 import { isLargePaste } from "./pastedDraft";
 import { usePastedDraft } from "./usePastedDraft";
-import { TextEditorDialog } from "../ui/TextEditorDialog";
+import { TextEditorDialog } from "./TextEditorDialog";
 import "./pastedText.css";
 import { dismissSlashHint, isSlashHintDismissed, subscribeSlashHint } from "./slashHint";
 

@@ -5,6 +5,7 @@ import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isDarwinRenderer, SettingsPanel, SURFACES, type SurfaceCtx } from "./surfaces";
 import { TitlebarProvider } from "./titlebar/Titlebar";
+import type { SettingsSectionId } from "./settings/settingsNavigation";
 import type { McpSafeServerDto } from "../../common/mcp";
 
 const originalPlatform = Object.getOwnPropertyDescriptor(navigator, "platform");
@@ -44,12 +45,13 @@ function mcpTestServer(): McpSafeServerDto {
   };
 }
 
-function settingsTestContext(): SurfaceCtx {
+function settingsTestContext(section: SettingsSectionId = "mcp"): SurfaceCtx {
   return {
     projects: [],
     sessions: [],
     activeProjectId: null,
     activeSessionId: null,
+    settingsSection: section,
     openCreateProject: vi.fn(),
     createSession: vi.fn(),
     goSettings: vi.fn(),
@@ -211,7 +213,7 @@ describe("SettingsPanel model registry", () => {
     await user.type(screen.getByPlaceholderText("npx"), "node && rm");
     await user.click(screen.getByRole("button", { name: "保存 MCP 服务器" }));
 
-    expect(screen.getByRole("dialog", { name: "连接至自定义 MCP" }).getAttribute("aria-hidden")).toBe("false");
+    expect(screen.getByRole("dialog", { name: "添加 MCP 服务器" }).getAttribute("aria-hidden")).toBe("false");
     expect(screen.getAllByText("可执行文件只能是单个命令，不能包含空格或 shell 运算符。")).toHaveLength(2);
   });
 
@@ -286,9 +288,10 @@ describe("SettingsPanel model registry", () => {
     );
 
     await user.click(screen.getAllByRole("button", { name: "添加 MCP 服务器" })[0]);
-    const scope = screen.getByLabelText("配置范围") as HTMLSelectElement;
-    expect(scope.value).toBe("global");
-    expect(within(scope).getByRole("option", { name: "当前项目" })).toHaveProperty("disabled", true);
+    const scope = screen.getByRole("combobox", { name: "配置范围" });
+    expect(scope.textContent).toContain("全局");
+    await user.click(scope);
+    expect(screen.getByRole("option", { name: "当前项目" }).hasAttribute("data-disabled")).toBe(true);
   });
 
   it("saves project MCP configuration against the active project id", async () => {
@@ -307,7 +310,8 @@ describe("SettingsPanel model registry", () => {
 
     expect(list).toHaveBeenCalledWith("project-a");
     await user.click(screen.getAllByRole("button", { name: "添加 MCP 服务器" })[0]);
-    await user.selectOptions(screen.getByLabelText("配置范围"), "project");
+    await user.click(screen.getByRole("combobox", { name: "配置范围" }));
+    await user.click(screen.getByRole("option", { name: "当前项目" }));
     await user.type(screen.getByLabelText("名称"), "Notes");
     await user.type(screen.getByPlaceholderText("npx"), "node");
     await user.click(screen.getByRole("button", { name: "保存 MCP 服务器" }));
@@ -316,12 +320,12 @@ describe("SettingsPanel model registry", () => {
   });
 
   it("renders model configuration with connected providers and configured default models only", async () => {
-    const setSettings = vi.fn();
+    const setGlobalModel = vi.fn();
     window.api = {
       platform: "darwin",
       settings: {
-        set: setSettings,
-        setGlobalModel: vi.fn(),
+        set: vi.fn(),
+        setGlobalModel,
         setPermissions: vi.fn(),
         addProviderModel: vi.fn(async () => ({ ok: true })),
         deleteProviderModel: vi.fn(async () => ({ ok: true })),
@@ -341,6 +345,7 @@ describe("SettingsPanel model registry", () => {
       theme: "light",
       setActiveNodeId: vi.fn(),
       sessionMode: "chat",
+      settingsSection: "models",
       setSessionMode: vi.fn(),
       treeVersion: 0,
       bumpTreeVersion: vi.fn(),
@@ -406,7 +411,7 @@ describe("SettingsPanel model registry", () => {
             },
           ],
         },
-        globalDefaultModel: { providerId: "anthropic", modelId: "claude-sonnet-4-5" },
+        globalDefaultModel: { providerId: "anthropic", modelId: "claude-haiku-4-5" },
         sources: { baseUrl: "default", model: "default", key: "none" },
         hasKey: false,
         keyStorage: "local",
@@ -423,7 +428,7 @@ describe("SettingsPanel model registry", () => {
     );
 
     expect(screen.getByRole("heading", { name: "模型配置" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "添加 Skill 来源" }).className).toContain("bg-loom-accent");
+    expect(screen.queryByRole("button", { name: "添加 Skill 来源" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "模型" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "连接" })).toBeNull();
     expect(screen.getByText("Anthropic")).toBeTruthy();
@@ -431,9 +436,6 @@ describe("SettingsPanel model registry", () => {
     expect(screen.queryByText("Google")).toBeNull();
     expect(screen.queryByRole("button", { name: "打开 models.json" })).toBeNull();
     expect(screen.queryByText("Markdown 根目录")).toBeNull();
-    const settingsCheckboxes = screen.getAllByRole("checkbox");
-    expect(settingsCheckboxes).toHaveLength(5);
-    expect(settingsCheckboxes.every((checkbox) => checkbox.tagName === "BUTTON")).toBe(true);
     const user = userEvent.setup();
     await user.click(screen.getByRole("combobox", { name: "默认模型" }));
     expect(screen.getByRole("option", { name: /Claude Sonnet 4.5/ })).toBeTruthy();
@@ -441,11 +443,8 @@ describe("SettingsPanel model registry", () => {
     expect(screen.queryByLabelText(/API Key/i)).toBeNull();
     await user.click(screen.getByRole("option", { name: /Claude Sonnet 4.5/ }));
 
-    await user.click(screen.getByRole("button", { name: "保存" }));
-    expect(setSettings).toHaveBeenCalledWith(expect.objectContaining({
-      memory: { enabled: false, backgroundExtraction: false, autoDream: false },
-    }));
-    expect(setSettings.mock.calls[0]?.[0]?.memory).not.toHaveProperty("rootDir");
+    await user.click(screen.getByRole("button", { name: "保存默认模型" }));
+    expect(setGlobalModel).toHaveBeenCalledWith({ providerId: "anthropic", modelId: "claude-sonnet-4-5" });
   });
 
   it("opens an add-model form with provider registry options and submits provider configuration", async () => {
@@ -473,6 +472,7 @@ describe("SettingsPanel model registry", () => {
       theme: "light",
       setActiveNodeId: vi.fn(),
       sessionMode: "chat",
+      settingsSection: "models",
       setSessionMode: vi.fn(),
       treeVersion: 0,
       bumpTreeVersion: vi.fn(),
@@ -554,8 +554,7 @@ describe("SettingsPanel model registry", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "添加模型" }));
-    expect(screen.getByRole("combobox", { name: "Provider" })).toBeTruthy();
-    await user.click(screen.getByRole("combobox", { name: "Provider" }));
+    await user.click(screen.getByRole("button", { name: "Provider" }));
     expect(screen.getByRole("option", { name: /Google/ })).toBeTruthy();
     await user.click(screen.getByRole("option", { name: /Anthropic/ }));
     expect(screen.queryByRole("combobox", { name: "Model" })).toBeNull();
@@ -644,6 +643,7 @@ describe("SettingsPanel model registry", () => {
       theme: "light",
       setActiveNodeId: vi.fn(),
       sessionMode: "chat",
+      settingsSection: "models",
       setSessionMode: vi.fn(),
       treeVersion: 0,
       bumpTreeVersion: vi.fn(),
@@ -748,6 +748,7 @@ describe("SettingsPanel model registry", () => {
       theme: "light",
       setActiveNodeId: vi.fn(),
       sessionMode: "chat",
+      settingsSection: "models",
       setSessionMode: vi.fn(),
       treeVersion: 0,
       bumpTreeVersion: vi.fn(),
@@ -832,8 +833,8 @@ describe("SettingsPanel model registry", () => {
 
     await user.click(screen.getByRole("button", { name: "添加模型" }));
 
-    expect(screen.getByRole("dialog", { name: "添加模型配置" })).toBeTruthy();
-    await user.click(screen.getByRole("combobox", { name: "Provider" }));
+    expect(screen.getByRole("dialog", { name: "添加模型" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Provider" }));
     expect(screen.getByRole("option", { name: "Anthropic anthropic" })).toBeTruthy();
     expect(screen.getByRole("option", { name: "OpenAI openai" })).toBeTruthy();
     await user.click(screen.getByRole("option", { name: "OpenAI openai" }));

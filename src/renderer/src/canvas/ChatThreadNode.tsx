@@ -10,7 +10,7 @@ import { Composer, type ComposerImage } from "../composer/Composer";
 import { SelectionNoteCapture, addSelectionContextNote } from "../composer/SelectionContextNotes";
 import { IconArrowUpRight, IconChevronRight, IconSplit } from "../icons";
 import { Message } from "../message/Message";
-import type { MessageBranchMode } from "../ui/dialogs";
+import type { MessageBranchMode } from "./MessageBranchDialog";
 import { BranchContext } from "./branch";
 import { TurnProcess } from "./TurnProcess";
 import { groupTurnTimelineMessages, isToolCanvasEventPayload, upsertToolTimelineMessage, type ToolCallView } from "./toolTimeline";

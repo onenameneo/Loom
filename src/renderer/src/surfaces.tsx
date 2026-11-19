@@ -16,7 +16,6 @@ import {
   Pencil,
   Plus,
   Trash2,
-  X,
   Wrench,
 } from "lucide-react";
 import type {
@@ -34,13 +33,12 @@ import type {
 import { IconEye, IconPlus, IconSettings, IconProject } from "./icons";
 import SessionCanvas from "./canvas/SessionCanvas";
 import { useTitlebarActions, useTitlebarContext } from "./titlebar/Titlebar";
-import { ConfirmDialog, Modal } from "./ui/dialogs";
+import { ConfirmDialog, Modal, ModalPanel } from "./ui/dialogs";
 import { buttonClassName, iconButtonClassName } from "./ui/styles";
 import { useI18n, type TranslationKey } from "./i18n/I18nProvider";
 import { localizedSessionTitle } from "./i18n/titleLabels";
-import type { SettingsSectionId } from "./settings/settingsNavigation";
+import { DEFAULT_SETTINGS_SECTION, SETTINGS_SECTIONS, type SettingsSectionId } from "./settings/settingsNavigation";
 import { SettingsShell } from "./settings/SettingsShell";
-import { LegacySettingsPanel } from "./settings/LegacySettingsPanel";
 
 export interface SurfaceCtx {
   projects: ProjectMeta[];
@@ -555,13 +553,13 @@ export function MonitorPanel({ ctx }: { ctx: SurfaceCtx }) {
       </div>
 
       <Modal open={configOpen} onOpenChange={setConfigOpen} ariaLabel={t("monitor.streamConfig")}>
-        <div className="settings-modal__panel activity-config-panel">
-          <div className="settings-modal__head">
-            <h3>{t("monitor.configTitle")}</h3>
-            <button className={iconButtonClassName()} type="button" onClick={() => setConfigOpen(false)} aria-label={t("monitor.close")} title={t("monitor.close")}>
-              <X size={16} />
-            </button>
-          </div>
+        <ModalPanel
+          title={t("monitor.configTitle")}
+          titleClassName=""
+          className="activity-config-panel"
+          showClose
+          closeLabel={t("monitor.close")}
+        >
           {(["claude", "codex"] as ActivityTool[]).map((tool) => {
             const st = ctx.activityStatus?.tools[tool];
             const state = linkState(st);
@@ -591,7 +589,7 @@ export function MonitorPanel({ ctx }: { ctx: SurfaceCtx }) {
           <p className="activity-result-note">
             {t("monitor.configNote")}
           </p>
-        </div>
+        </ModalPanel>
       </Modal>
     </div>
   );
@@ -600,7 +598,12 @@ export function MonitorPanel({ ctx }: { ctx: SurfaceCtx }) {
 // ---- 设置主面 ----
 
 export function SettingsPanel({ ctx }: { ctx: SurfaceCtx }) {
-  return ctx.settingsSection ? <SettingsShell ctx={ctx} /> : <LegacySettingsPanel ctx={ctx} />;
+  const { t } = useI18n();
+  const sectionId = ctx.settingsSection ?? DEFAULT_SETTINGS_SECTION;
+  const section = SETTINGS_SECTIONS.find((item) => item.id === sectionId) ?? SETTINGS_SECTIONS.find((item) => item.id === DEFAULT_SETTINGS_SECTION)!;
+  const titlebarContext = useMemo(() => ({ title: t(section.labelKey) }), [section.labelKey, t]);
+  useTitlebarContext(titlebarContext);
+  return <SettingsShell ctx={ctx} />;
 }
 
 export const SURFACES: Surface[] = [

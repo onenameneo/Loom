@@ -5,7 +5,8 @@ import Sidebar from "./Sidebar";
 import { CanvasLayoutProvider } from "./canvas/CanvasLayoutContext";
 import { AppChrome, TitlebarProvider } from "./titlebar/Titlebar";
 import { Workbench } from "./workbench/Workbench";
-import { CreateProjectDialog, Modal } from "./ui/dialogs";
+import { Modal, ModalPanel } from "./ui/dialogs";
+import { CreateProjectDialog } from "./project/CreateProjectDialog";
 import { buttonClassName } from "./ui/styles";
 import { isBrowserSidebarShortcut } from "./titlebar/sidebarState";
 import { useAppShellController } from "./titlebar/useAppShellController";
@@ -430,7 +431,6 @@ export default function App() {
         <div className="app" data-platform={platform}>
           <div id="app-overlay-root" className="app-overlay-root chrome-no-drag" />
           <ApprovalCenter />
-          <div className="wallpaper" />
           <AppChrome
             shell={shellController.shell}
             platform={platform}
@@ -531,15 +531,21 @@ export default function App() {
             onSubmit={createProject}
           />
           <Modal open={Boolean(pendingSettingsSection)} onOpenChange={(open) => { if (!open) setPendingSettingsSection(null); }} ariaLabel={t("settings.unsavedTitle")}>
-            <div className="settings-modal__panel settings-unsaved-dialog">
-              <div className="settings-modal__head"><h3>{t("settings.unsavedTitle")}</h3></div>
+            <ModalPanel
+              title={t("settings.unsavedTitle")}
+              titleClassName=""
+              className="settings-unsaved-dialog"
+              footer={(
+                <>
+                  <button className={buttonClassName()} type="button" onClick={() => setPendingSettingsSection(null)}>{t("common.cancel")}</button>
+                  <button className={buttonClassName("danger")} type="button" onClick={() => { settingsSectionState?.discard(); if (pendingSettingsSection) commitSettingsSection(pendingSettingsSection); }}>{t("settings.discardChanges")}</button>
+                  <button className={buttonClassName("primary")} type="button" onClick={async () => { if (!settingsSectionState || !pendingSettingsSection) return; const ok = await settingsSectionState.save(); if (ok) commitSettingsSection(pendingSettingsSection); }}>{t("settings.saveAndSwitch")}</button>
+                </>
+              )}
+              footerClassName="settings-unsaved-dialog__actions"
+            >
               <p className="settings-help">{t("settings.unsavedBody")}</p>
-              <div className="settings-unsaved-dialog__actions">
-                <button className={buttonClassName()} type="button" onClick={() => setPendingSettingsSection(null)}>{t("common.cancel")}</button>
-                <button className={buttonClassName("danger")} type="button" onClick={() => { settingsSectionState?.discard(); if (pendingSettingsSection) commitSettingsSection(pendingSettingsSection); }}>{t("settings.discardChanges")}</button>
-                <button className={buttonClassName("primary")} type="button" onClick={async () => { if (!settingsSectionState || !pendingSettingsSection) return; const ok = await settingsSectionState.save(); if (ok) commitSettingsSection(pendingSettingsSection); }}>{t("settings.saveAndSwitch")}</button>
-              </div>
-            </div>
+            </ModalPanel>
           </Modal>
         </div>
       </CanvasLayoutProvider>

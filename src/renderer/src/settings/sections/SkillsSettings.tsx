@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { Eye, FolderOpen, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { Eye, FolderOpen, Plus, RefreshCw, Trash2 } from "lucide-react";
 import type { SkillCatalogDto } from "../../env";
 import type { SurfaceCtx } from "../../surfaces";
 import { useI18n } from "../../i18n/I18nProvider";
-import { ConfirmDialog, Modal } from "../../ui/dialogs";
+import { ConfirmDialog, Modal, ModalPanel } from "../../ui/dialogs";
+import { EmptyState } from "../../ui/EmptyState";
+import { Notice } from "../../ui/Notice";
 import { buttonClassName, iconButtonClassName } from "../../ui/styles";
 import { SettingsToolbar } from "../components/SettingsSection";
 import { useSkillsCatalog } from "../hooks/useSkillsCatalog";
@@ -38,7 +40,7 @@ export function SkillsSettings({ ctx }: { ctx: SurfaceCtx }) {
           </div>
         )}
       />
-      {error && <div className="warn-note" role="alert">{error}</div>}
+      {error && <Notice role="alert">{error}</Notice>}
       <div className="connection-list settings-resource-list">
         {(catalog?.sources ?? []).map((source) => (
           <div key={source.id} className="connection-row settings-resource-row">
@@ -60,18 +62,22 @@ export function SkillsSettings({ ctx }: { ctx: SurfaceCtx }) {
             </div>
           </div>
         ))}
-        {(catalog?.sources.length ?? 0) === 0 && <div className="empty-state compact"><div className="empty-state__title">{t("settings.noSkillSources")}</div></div>}
+        {(catalog?.sources.length ?? 0) === 0 && <EmptyState compact title={t("settings.noSkillSources")} />}
       </div>
       <ConfirmDialog open={Boolean(pendingRemove)} onOpenChange={(open) => { if (!open) setPendingRemove(null); }} title={t("settings.removeSource")} description={pendingRemove ?? undefined} onConfirm={() => { if (pendingRemove) void removeSource(pendingRemove); setPendingRemove(null); }} />
       <Modal open={detailOpen} onOpenChange={setDetailOpen} ariaLabel={`${selectedSource?.scope === "project" ? t("settings.projectSource") : t("settings.globalSource")} Skills`}>
-        <div className="settings-modal__panel" onClick={(event) => event.stopPropagation()}>
-          <div className="settings-modal__head">
-            <div>
-              <h3>{selectedSource?.scope === "project" ? (selectedSource.projectName ?? t("settings.projectSource")) : t("settings.globalSource")} · Skills</h3>
-              <div className="connection-meta">{selectedSource?.rootPath ?? ""} · {selectedSource?.trusted ? "trusted" : "untrusted"}</div>
-            </div>
-            <button className={iconButtonClassName()} type="button" onClick={() => setDetailOpen(false)} aria-label={t("settings.closeSkills")} title={t("settings.closeSkills")}><X size={16} /></button>
-          </div>
+        <ModalPanel
+          title={(
+            <>
+              <span className="block">{selectedSource?.scope === "project" ? (selectedSource.projectName ?? t("settings.projectSource")) : t("settings.globalSource")} · Skills</span>
+              <span className="connection-meta block">{selectedSource?.rootPath ?? ""} · {selectedSource?.trusted ? "trusted" : "untrusted"}</span>
+            </>
+          )}
+          titleClassName=""
+          showClose
+          closeLabel={t("settings.closeSkills")}
+          onClick={(event) => event.stopPropagation()}
+        >
           <div className="skills-list skill-detail__list">
             {sourceSkills.map((skill) => (
               <div key={`${skill.sourceId}:${skill.id}:${skill.rootPath}`} className={`skill-detail__row ${skill.active ? "" : "muted"}`}>
@@ -82,13 +88,13 @@ export function SkillsSettings({ ctx }: { ctx: SurfaceCtx }) {
                   </div>
                   <span className={`status-pill ${skill.active ? "available" : "unavailable"}`}>{skill.active ? t("settings.active") : t("settings.overridden")}</span>
                 </div>
-                <div className="ok-note skill-summary">{skill.description || t("settings.noDescription")}</div>
-                {skill.diagnostics.map((diagnostic) => <div key={`${diagnostic.code}:${diagnostic.path ?? ""}`} className={diagnostic.level === "error" ? "warn-note" : "ok-note"}>{diagnostic.code}: {diagnostic.message}</div>)}
+                <Notice tone="ok" className="skill-summary">{skill.description || t("settings.noDescription")}</Notice>
+                {skill.diagnostics.map((diagnostic) => <Notice key={`${diagnostic.code}:${diagnostic.path ?? ""}`} tone={diagnostic.level === "error" ? "warn" : "ok"}>{diagnostic.code}: {diagnostic.message}</Notice>)}
               </div>
             ))}
-            {sourceSkills.length === 0 && <div className="empty-state compact"><div className="empty-state__title">{t("settings.noSkillsFound")}</div></div>}
+            {sourceSkills.length === 0 && <EmptyState compact title={t("settings.noSkillsFound")} />}
           </div>
-        </div>
+        </ModalPanel>
       </Modal>
     </>
   );

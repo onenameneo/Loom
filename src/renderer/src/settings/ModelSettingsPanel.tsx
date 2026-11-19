@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
-import { Check, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Check, Pencil, Plus, Trash2 } from "lucide-react";
 import type { ModelAuthPrompt, SettingsPayload } from "../env";
 import type { SurfaceCtx } from "../surfaces";
-import { ConfirmDialog, Modal } from "../ui/dialogs";
-import { LoomSelect, LoomSelectGroup, LoomSelectItem } from "../ui/controls";
+import { ConfirmDialog, Modal, ModalPanel } from "../ui/dialogs";
+import { EmptyState } from "../ui/EmptyState";
+import { Notice } from "../ui/Notice";
+import { LoomField, LoomSelect, LoomSelectGroup, LoomSelectItem } from "../ui/controls";
 import { buttonClassName, iconButtonClassName } from "../ui/styles";
 import { useI18n } from "../i18n/I18nProvider";
 import { CustomModelForm } from "./CustomModelForm";
@@ -65,7 +67,7 @@ export function ModelSettingsPanel({ ctx, settings, selectedModel, onDefaultMode
   useEffect(() => {
     const removePrompt = window.api?.settings?.onAuthPrompt?.((prompt) => setAuthPrompt(prompt));
     const removeEvent = window.api?.settings?.onAuthEvent?.((event) => {
-      if (event.type === "device_code") setAuthMessage(`请在浏览器中输入 ${event.userCode} 完成授权：${event.verificationUri}`);
+      if (event.type === "device_code") setAuthMessage(t("settings.deviceCodeAuth", { code: event.userCode, uri: event.verificationUri }));
       else if (event.type === "auth_url") setAuthMessage(t("settings.authOpeningBrowser"));
       else setAuthMessage(event.message);
     });
@@ -314,13 +316,12 @@ export function ModelSettingsPanel({ ctx, settings, selectedModel, onDefaultMode
                 </div>
               </div>
             ))}
-            {configured.length === 0 && <div className="empty-state"><div className="empty-state__title">{t("settings.noModels")}</div><div className="empty-state__body">{t("settings.noModelsBody")}</div></div>}
+            {configured.length === 0 && <EmptyState title={t("settings.noModels")} body={t("settings.noModelsBody")} />}
           </div>
         </div>
 
         <div className="model-config__block">
-          <label className="field">
-            <span>{t("settings.defaultModel")} <em className="src">{availableModels.length} {t("settings.configuredModels")}</em></span>
+          <LoomField label={t("settings.defaultModel")} hint={`${availableModels.length} ${t("settings.configuredModels")}`}>
             <LoomSelect value={selectedModel || "__auto__"} onValueChange={(value) => onDefaultModelChange(value === "__auto__" ? "" : value)} disabled={availableModels.length === 0} placeholder={availableModels.length === 0 ? t("settings.noAvailableModels") : t("settings.autoFirstModel")} ariaLabel={t("settings.defaultModel")}>
               <LoomSelectItem value="__auto__">{availableModels.length === 0 ? t("settings.noAvailableModels") : t("settings.autoFirstModel")}</LoomSelectItem>
               {configured.map((provider) => {
@@ -329,29 +330,28 @@ export function ModelSettingsPanel({ ctx, settings, selectedModel, onDefaultMode
                 return <LoomSelectGroup key={provider.id} label={provider.name}>{models.map((model) => <LoomSelectItem key={`${provider.id}/${model.id}`} value={`${provider.id}/${model.id}`}>{model.name} · {model.capabilities.contextWindow.toLocaleString()} ctx · {model.capabilities.maxOutputTokens.toLocaleString()} out</LoomSelectItem>)}</LoomSelectGroup>;
               })}
             </LoomSelect>
-          </label>
-          {availableModels.length === 0 && <div className="ok-note">{t("settings.successfulModelsOnly")}</div>}
+          </LoomField>
+          {availableModels.length === 0 && <Notice tone="ok">{t("settings.successfulModelsOnly")}</Notice>}
         </div>
-        {settings.legacyKeyPresent && <div className="warn-note">{t("settings.legacyKey")}</div>}
-        {hasPlaintextSecret && <div className="warn-note">{t("settings.plaintextSecret")}</div>}
+        {settings.legacyKeyPresent && <Notice>{t("settings.legacyKey")}</Notice>}
+        {hasPlaintextSecret && <Notice>{t("settings.plaintextSecret")}</Notice>}
       </section>
 
       <Modal open={addOpen} onOpenChange={(open) => { setAddOpen(open); if (!open) { setAuthPrompt(null); void cancelSubscriptionLogin(); } }} ariaLabel={t("settings.modelDialogAria")}>
-        <div className="settings-modal__panel">
-          <div className="settings-modal__head">
-            <h3>{editingModel ? t("settings.editModel") : t("settings.addModel")}</h3>
-            <button className={iconButtonClassName()} type="button" onClick={() => setAddOpen(false)} aria-label={t("settings.close")} title={t("settings.close")}><X size={16} /></button>
-          </div>
-          {providerOptions.length === 0 && <div className="empty-state compact"><div className="empty-state__title">{t("settings.noProvider")}</div><div className="empty-state__body">{t("settings.emptyRegistry")}</div></div>}
+        <ModalPanel
+          title={editingModel ? t("settings.editModel") : t("settings.addModel")}
+          titleClassName=""
+          showClose
+        >
+          {providerOptions.length === 0 && <EmptyState compact title={t("settings.noProvider")} body={t("settings.emptyRegistry")} />}
           <div className="settings-grid">
-            <label className="field">
-              <span>Provider</span>
+            <LoomField label="Provider">
               <ModelProviderPicker providers={providerOptions} value={providerId} onChange={selectProvider} disabled={providerOptions.length === 0 || Boolean(editingModel) || authBusy} placeholder={t("settings.chooseProvider")} ariaLabel="Provider" />
-            </label>
+            </LoomField>
             <ModelAuthenticationFields baseUrl={baseUrl} apiKey={apiKey} onBaseUrlChange={setBaseUrl} onApiKeyChange={setApiKey} authMethods={selectedProvider?.authMethods} configuredAuthTypes={selectedProvider?.configuredAuthTypes} authBusy={authBusy} authMessage={authMessage} onLogin={() => void loginSubscription()} onLogout={() => void logoutSubscription()} />
             {useRegistryModel ? (
               <>
-                {editingModel ? <div className="field model-static"><span>{t("settings.modelConfig")}</span><div className="model-static__value"><strong>{selectedModelOption?.name ?? modelId}</strong><em>{selectedModelOption?.id ?? modelId}</em></div></div> : <ModelCatalogPicker models={providerModelOptions} selectedIds={selectedModelIds} onToggle={(nextId) => setRegistryModelSelection(selectedModelIds.includes(nextId) ? selectedModelIds.filter((id) => id !== nextId) : [...selectedModelIds, nextId])} onSelectAll={() => setRegistryModelSelection(providerModelOptions.map((model) => model.id))} onClear={() => setRegistryModelSelection([])} onAddCustom={openCustomModelForm} editing={Boolean(editingModel)} selectAllLabel={t("settings.selectAll")} clearLabel={t("settings.clear")} addCustomLabel={t("settings.addCustomModel")} />}
+                {editingModel ? <LoomField label={t("settings.modelConfig")} className="model-static"><div className="model-static__value"><strong>{selectedModelOption?.name ?? modelId}</strong><em>{selectedModelOption?.id ?? modelId}</em></div></LoomField> : <ModelCatalogPicker models={providerModelOptions} selectedIds={selectedModelIds} onToggle={(nextId) => setRegistryModelSelection(selectedModelIds.includes(nextId) ? selectedModelIds.filter((id) => id !== nextId) : [...selectedModelIds, nextId])} onSelectAll={() => setRegistryModelSelection(providerModelOptions.map((model) => model.id))} onClear={() => setRegistryModelSelection([])} onAddCustom={openCustomModelForm} editing={Boolean(editingModel)} selectAllLabel={t("settings.selectAll")} clearLabel={t("settings.clear")} addCustomLabel={t("settings.addCustomModel")} />}
               </>
             ) : (
               <>
@@ -361,7 +361,7 @@ export function ModelSettingsPanel({ ctx, settings, selectedModel, onDefaultMode
             )}
           </div>
           <div className="settings-foot model-dialog__foot"><div className="model-dialog__hint">{!providerId ? t("settings.chooseProvider") : useRegistryModel && selectedModelIds.length === 0 ? t("settings.selectAtLeastOne") : undefined}</div><button className={buttonClassName("primary")} type="button" onClick={() => void addProviderModel()} disabled={!canSaveModel || saving} aria-label={t("settings.saveModel")}><Check size={16} />{saving ? "…" : t("settings.saveModel")}{useRegistryModel && selectedModelIds.length > 0 ? ` · ${selectedModelIds.length}` : ""}</button></div>
-        </div>
+        </ModalPanel>
       </Modal>
 
       <ModelAuthPromptDialog prompt={authPrompt} onRespond={(value, cancelled) => { if (authPrompt) window.api.settings.respondToAuthPrompt({ requestId: authPrompt.requestId, value, cancelled }); setAuthPrompt(null); }} />

@@ -16,7 +16,8 @@ import {
   type Node,
 } from "@xyflow/react";
 import type { CanvasNodeDto, ModelSelection } from "../env";
-import { ConfirmDialog, type MessageBranchMode } from "../ui/dialogs";
+import { ConfirmDialog } from "../ui/dialogs";
+import type { MessageBranchMode } from "./MessageBranchDialog";
 import { useTitlebarActions } from "../titlebar/Titlebar";
 import { CanvasTitlebarActions, CanvasZoomControls } from "./CanvasControls";
 import { useCanvasLayoutPersistence, useCanvasLayoutStore } from "./CanvasLayoutContext";

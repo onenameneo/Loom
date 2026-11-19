@@ -7,7 +7,7 @@ import type { SelectionContextNote } from "../../../common/selectionContext";
 import { normalizeSelectionContextNotes } from "../../../common/selectionContext";
 import { IconSplit, IconProject } from "../icons";
 import { Message } from "../message/Message";
-import type { MessageBranchMode } from "../ui/dialogs";
+import type { MessageBranchMode } from "./MessageBranchDialog";
 import { Composer, type ComposerImage } from "../composer/Composer";
 import { SelectionNoteCapture, addSelectionContextNote } from "../composer/SelectionContextNotes";
 import { useTitlebarActions } from "../titlebar/Titlebar";

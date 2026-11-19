@@ -33,7 +33,7 @@ export function SettingsShell({ ctx }: { ctx: SurfaceCtx }) {
   const Section = SECTION_COMPONENTS[section.id];
 
   useEffect(() => {
-    requestAnimationFrame(() => headingRef.current?.focus());
+    headingRef.current?.focus();
   }, [section.id]);
 
   useEffect(() => {

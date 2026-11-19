@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { BranchSource, CanvasNodeDto, ModelSelection } from "../env";
-import type { MessageBranchMode } from "../ui/dialogs";
+import type { MessageBranchMode } from "./MessageBranchDialog";
 import { useTitlebarContext } from "../titlebar/Titlebar";
 import Canvas from "./Canvas";
 import ChatView from "./ChatView";

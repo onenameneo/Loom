@@ -24,8 +24,8 @@ describe("model settings components", () => {
   it("filters providers by name or id", async () => {
     const user = userEvent.setup();
     render(<ModelProviderPicker providers={[provider, { ...provider, id: "openai", name: "OpenAI" }]} value="" onChange={vi.fn()} placeholder="choose" ariaLabel="Provider" />);
-    await user.click(screen.getByRole("combobox", { name: "Provider" }));
-    await user.type(screen.getByRole("textbox", { name: "搜索 Provider" }), "open");
+    await user.click(screen.getByRole("button", { name: "Provider" }));
+    await user.type(screen.getByRole("combobox", { name: "搜索 Provider" }), "open");
     expect(screen.getByRole("option", { name: /OpenAI/ })).toBeTruthy();
     expect(screen.queryByRole("option", { name: /Anthropic/ })).toBeNull();
   });

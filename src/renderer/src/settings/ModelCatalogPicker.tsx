@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Search, X } from "lucide-react";
+import { useI18n } from "../i18n/I18nProvider";
 import { LoomCheckbox } from "../ui/controls";
 import type { RendererModel } from "./modelCatalogState";
 
@@ -14,7 +15,7 @@ export function ModelCatalogPicker({
   selectAllLabel,
   clearLabel,
   addCustomLabel,
-  searchPlaceholder = "搜索模型",
+  searchPlaceholder,
 }: {
   models: RendererModel[];
   selectedIds: string[];
@@ -28,7 +29,9 @@ export function ModelCatalogPicker({
   addCustomLabel: string;
   searchPlaceholder?: string;
 }) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
+  const searchText = searchPlaceholder ?? t("settings.searchModel");
   const filteredModels = useMemo(() => {
     const normalized = query.trim().toLowerCase();
     if (!normalized) return models;
@@ -38,7 +41,7 @@ export function ModelCatalogPicker({
   return (
     <div className="field settings-grid__wide">
       <div className="model-picker__heading">
-        <span>Model</span>
+        <span>{t("settings.modelPickerLabel")}</span>
         {(models.length > 1 || (!editing && models.length > 0)) && (
           <div className="model-picker__toolbar">
             {models.length > 1 && <button type="button" onClick={onSelectAll}>{selectAllLabel}</button>}
@@ -47,11 +50,11 @@ export function ModelCatalogPicker({
           </div>
         )}
       </div>
-      <div className="model-picker" role="group" aria-label="Model">
+      <div className="model-picker" role="group" aria-label={t("settings.modelPickerLabel")}>
         <div className="model-picker__search">
           <Search size={14} aria-hidden="true" />
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={searchPlaceholder} aria-label={searchPlaceholder} />
-          {query && <button type="button" onClick={() => setQuery("")} aria-label="清除搜索" title="清除搜索"><X size={14} /></button>}
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={searchText} aria-label={searchText} />
+          {query && <button type="button" onClick={() => setQuery("")} aria-label={t("settings.clearSearch")} title={t("settings.clearSearch")}><X size={14} /></button>}
         </div>
         <div className="model-picker__list">
           {filteredModels.map((model) => {
@@ -70,11 +73,11 @@ export function ModelCatalogPicker({
               </label>
             );
           })}
-          {filteredModels.length === 0 && <div className="model-picker__empty">没有匹配的模型，试试名称或 ID。</div>}
+          {filteredModels.length === 0 && <div className="model-picker__empty">{t("settings.noMatchingModels")}</div>}
         </div>
         <div className="model-picker__selection" aria-live="polite">
-          <strong>{selectedIds.length ? `${selectedIds.length} 个模型已选择` : "尚未选择模型"}</strong>
-          {selectedModels.length > 0 && <span>{selectedModels.slice(0, 3).map((model) => model.name).join("、")}{selectedModels.length > 3 ? ` 等 ${selectedModels.length} 个` : ""}</span>}
+          <strong>{selectedIds.length ? t("settings.selectedModels", { count: selectedIds.length }) : t("settings.noModelsSelected")}</strong>
+          {selectedModels.length > 0 && <span>{selectedModels.slice(0, 3).map((model) => model.name).join("、")}{selectedModels.length > 3 ? ` ${t("settings.selectedModelsMore", { count: selectedModels.length })}` : ""}</span>}
         </div>
       </div>
     </div>

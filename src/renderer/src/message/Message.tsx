@@ -9,7 +9,7 @@ import type { LiveTurnContentPart } from "../../../common/liveTurns";
 import type { SelectionContextNote } from "../../../common/selectionContext";
 import type { NodeMsg } from "../env";
 import { IconSplit } from "../icons";
-import { MessageBranchDialog, type MessageBranchMode } from "../ui/dialogs";
+import { MessageBranchDialog, type MessageBranchMode } from "../canvas/MessageBranchDialog";
 import { buttonClassName, cn, fieldClassName } from "../ui/styles";
 import { CodeBlock } from "./CodeBlock";
 import { useI18n } from "../i18n/I18nProvider";

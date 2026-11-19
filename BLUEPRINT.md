@@ -96,7 +96,7 @@ gbrain = PGLite/Supabase(pgvector) + 向量嵌入 + 语义检索，以 CLI + MCP
 - 注意：JSONL schema 半公开、可能随版本变——**防御式解析**。
 
 ## 技术栈
-Electron · React · React Flow(@xyflow/react) · TypeScript · pi-mono(`@mariozechner/pi-ai` + `pi-agent-core`) · SQLite · Claude API · (P3) gbrain。字体 Geist/Geist Mono/Noto Sans SC（免费）。
+Electron · React · React Flow(@xyflow/react) · TypeScript · pi-mono(`@earendil-works/pi-ai` + `@earendil-works/pi-agent-core`) · SQLite · Claude API · (P3) gbrain。字体 Geist/Geist Mono/Noto Sans SC（免费）。
 
 ## 导航（外层）
 主界面收敛为**两面 + 设置**（依据「聊天 = 只有一个节点的画布」）：
@@ -121,9 +121,10 @@ Electron · React · React Flow(@xyflow/react) · TypeScript · pi-mono(`@marioz
 - pi 不原生 MCP → 记忆走 CLI 工具。
 - Claude Code / Codex 的 JSONL schema 可能漂移 → 防御式解析。
 - pi 无权限沙箱 → P3 上 bash 类工具要自己加隔离。
-- 仓库已迁 `badlogic/pi-mono` → `earendil-works/pi`，本地 remote 待同步。
+- 仓库已迁至 `earendil-works/pi`，包名为 `@earendil-works/pi-*`。
 
 ## 指针
 - 视觉系统：[DESIGN.md](DESIGN.md)
-- 视觉原型：`prototype/canvas-rf/`（`pnpm dev` → http://localhost:5178/）
+- UI 实现规范：[UI.md](UI.md)
+- 视觉原型：`prototype/canvas-rf/`（历史参考，`pnpm dev` → http://localhost:5178/）
 - 规划工件：`openspec/`（specs / changes）

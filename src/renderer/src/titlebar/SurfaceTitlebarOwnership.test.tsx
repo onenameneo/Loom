@@ -116,7 +116,7 @@ describe("surface titlebar ownership", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "活动流配置" }));
 
-    await waitFor(() => expect(screen.getByRole("dialog", { name: "活动流配置" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "活动流接入" })).toBeTruthy());
     expect(document.body.querySelector(".settings-dialog-content")).toBeTruthy();
     expect(document.body.querySelector(".dlg-overlay")).toBeTruthy();
     expect(document.body.querySelector(".activity-modal")).toBeNull();

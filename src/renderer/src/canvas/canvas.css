@@ -613,10 +613,10 @@
     0 0 0 1px var(--accent),
     0 0 16px 2px color-mix(in srgb, var(--accent) 16%, transparent);
 }
-/* 节点被选中时会获得焦点：压掉全局 focus 描边（那条蓝色线框），只留上面的光晕 */
-.react-flow__node:focus,
+/* 键盘焦点与选中光晕同时可见。 */
 .react-flow__node:focus-visible {
-  outline: none;
+  outline: 1px dashed var(--accent);
+  outline-offset: 3px;
 }
 /* 祖先路径高亮：不给节点描蓝边（那会和「选中光晕」撞、且看起来像多选）；
    路径感由「连线走 accent + 无关节点淡化」承载，节点本身保持常态。 */
@@ -809,7 +809,7 @@
 .tree-toggle svg {
   flex: none;
   transform: rotate(90deg);
-  transition: transform 0.16s var(--ease, cubic-bezier(0.2, 0, 0, 1));
+  transition: transform 0.16s var(--panel-motion-curve);
 }
 .tree-toggle.is-collapsed {
   color: var(--accent);
@@ -2276,8 +2276,8 @@
   pointer-events: none;
   transform: scale(0.72);
   transition:
-    opacity 180ms var(--motion-curve, cubic-bezier(0.2, 0, 0, 1)),
-    transform 240ms var(--motion-curve, cubic-bezier(0.2, 0, 0, 1));
+    opacity 180ms var(--panel-motion-curve),
+    transform 240ms var(--panel-motion-curve);
 }
 .context-budget-indicator:hover::before,
 .context-budget-indicator:focus-visible::before {
@@ -2293,7 +2293,7 @@
   width: 26px;
   height: 26px;
   transform: rotate(-90deg);
-  transition: transform 240ms var(--motion-curve, cubic-bezier(0.2, 0, 0, 1));
+  transition: transform 240ms var(--panel-motion-curve);
 }
 .context-budget-indicator:hover .context-budget-indicator__ring,
 .context-budget-indicator:focus-visible .context-budget-indicator__ring {
@@ -2308,7 +2308,7 @@
 .context-budget-indicator__progress {
   stroke: currentColor;
   stroke-linecap: round;
-  transition: stroke-dashoffset 320ms var(--motion-curve, cubic-bezier(0.2, 0, 0, 1));
+  transition: stroke-dashoffset 320ms var(--panel-motion-curve);
 }
 .context-budget-indicator__value {
   position: relative;

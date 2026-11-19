@@ -1,4 +1,5 @@
 import { LoomSearchableSelect } from "../ui/controls";
+import { useI18n } from "../i18n/I18nProvider";
 import type { RendererProvider } from "./modelCatalogState";
 
 export function ModelProviderPicker({
@@ -8,8 +9,8 @@ export function ModelProviderPicker({
   disabled,
   placeholder,
   ariaLabel,
-  searchPlaceholder = "搜索 Provider",
-  emptyLabel = "没有匹配的 Provider",
+  searchPlaceholder,
+  emptyLabel,
 }: {
   providers: RendererProvider[];
   value: string;
@@ -20,6 +21,7 @@ export function ModelProviderPicker({
   searchPlaceholder?: string;
   emptyLabel?: string;
 }) {
+  const { t } = useI18n();
   return (
     <LoomSearchableSelect
       value={value}
@@ -31,8 +33,8 @@ export function ModelProviderPicker({
         keywords: (provider.authMethods ?? []).map((method) => method.label).join(" "),
       }))}
       placeholder={placeholder}
-      searchPlaceholder={searchPlaceholder}
-      emptyLabel={emptyLabel}
+      searchPlaceholder={searchPlaceholder ?? t("settings.searchProvider")}
+      emptyLabel={emptyLabel ?? t("settings.noMatchingProvider")}
       ariaLabel={ariaLabel}
       disabled={disabled}
     />

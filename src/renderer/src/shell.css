@@ -419,13 +419,6 @@ body {
     animation: none;
   }
 }
-.wallpaper {
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  background: var(--wallpaper);
-}
-
 /* ---------- sidebar ---------- */
 .sb-project {
   position: relative;
@@ -970,50 +963,6 @@ body {
 .telemetry-chip strong {
   color: var(--text);
   font-weight: 600;
-}
-.icon-btn {
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  transition:
-    color 140ms cubic-bezier(0.2, 0, 0, 1),
-    border-color 140ms cubic-bezier(0.2, 0, 0, 1),
-    background-color 140ms cubic-bezier(0.2, 0, 0, 1);
-}
-.icon-btn:hover:not(:disabled) {
-  color: var(--text);
-  background: var(--surface-2);
-}
-.icon-btn svg {
-  stroke: currentColor;
-}
-.icon-btn {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-}
-.icon-btn:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-.icon-btn.primary {
-  color: var(--on-accent);
-  background: var(--accent);
-  border-color: var(--accent);
-}
-.icon-btn.primary:hover:not(:disabled) {
-  color: var(--on-accent);
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
-}
-.icon-btn.danger:hover:not(:disabled) {
-  color: var(--err);
-  border-color: var(--err);
-  background: color-mix(in srgb, var(--err) 9%, transparent);
 }
 .monitor-section-head {
   display: flex;
@@ -1662,10 +1611,6 @@ button.activity-session-card {
   gap: var(--s1);
   padding-top: 1px;
 }
-.settings-resource-actions .icon-btn {
-  width: 32px;
-  height: 32px;
-}
 .settings-save-bar {
   display: flex;
   align-items: center;
@@ -1927,6 +1872,14 @@ button.activity-session-card {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
+.field input::placeholder {
+  color: var(--faint);
+}
+.field input:disabled,
+.field select:disabled {
+  color: var(--faint);
+  cursor: not-allowed;
+}
 .settings-memory-section .settings-help {
   max-width: 620px;
   margin: 0 0 var(--s5);
@@ -2008,9 +1961,6 @@ button.activity-session-card {
   align-items: center;
   gap: var(--s2);
   min-width: 0;
-}
-.settings-inline .icon-btn {
-  flex: 0 0 auto;
 }
 .settings-inline input {
   flex: 1;
@@ -2145,12 +2095,6 @@ button.activity-session-card {
 }
 .model-chip button:hover {
   color: var(--text);
-}
-.model-chip .icon-btn {
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 1px solid transparent;
 }
 .model-chip.empty {
   color: var(--faint);
@@ -2630,17 +2574,6 @@ button.activity-session-card {
 @keyframes settings-panel-in {
   from { opacity: 0; transform: translateY(8px) scale(0.985); }
 }
-@media (prefers-reduced-motion: reduce) {
-  .settings-modal,
-  .settings-modal__panel,
-  .settings-dialog-content,
-  .settings-dialog-content .settings-modal__panel,
-  .dlg-overlay,
-  .dlg-content {
-    animation: none;
-  }
-}
-
 /* ---------- Radix dialogs / tooltip（token 化）---------- */
 .dlg-overlay {
   position: fixed;
@@ -2698,6 +2631,14 @@ button.activity-session-card {
 .dlg-content[data-state="closed"] {
   pointer-events: none;
   animation: dlg-fade-out 280ms var(--panel-motion-curve) forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-modal,
+  .settings-modal__panel,
+  :is(.dlg-overlay, .dlg-content, .settings-dialog-content)[data-state],
+  .settings-dialog-content[data-state] .settings-modal__panel {
+    animation: none;
+  }
 }
 .branch-dialog {
   width: 420px;
