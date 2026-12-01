@@ -144,6 +144,7 @@ export async function discoverMcpCatalog(server: McpServerConfig, client: McpCli
   const diagnostics: McpCatalogDiagnostic[] = [];
   const tools: McpCatalogTool[] = [];
   const names = new Set<string>();
+  const seenCursors = new Set<string>();
   let cursor: string | undefined;
   let pageCount = 0;
   while (pageCount < MAX_PAGES && tools.length < MAX_TOOLS) {
@@ -201,6 +202,12 @@ export async function discoverMcpCatalog(server: McpServerConfig, client: McpCli
       cursor = undefined;
       break;
     }
+    if (seenCursors.has(page.nextCursor)) {
+      diagnostics.push(diagnostic("pagination", "MCP tool pagination returned a repeated cursor; remaining tools are unavailable."));
+      cursor = undefined;
+      break;
+    }
+    seenCursors.add(page.nextCursor);
     cursor = page.nextCursor;
   }
   if (cursor) diagnostics.push(diagnostic("pagination", "MCP tool pagination exceeded the bounded page limit."));

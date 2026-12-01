@@ -597,13 +597,16 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     return { tokens: accounting.tokens, exact: accounting.exact };
   }
 
-  async function contextBudgetOf(nodeId: string, pendingUserInput?: AgentMessage): Promise<ContextBudgetAllocation | undefined> {
+  async function contextBudgetOf(
+    nodeId: string,
+    pendingUserInput?: AgentMessage,
+    effectiveSystemPrompt?: string,
+  ): Promise<ContextBudgetAllocation | undefined> {
     const node = loadNode(nodeId);
     if (!node || !deps.resolveContextModel) return undefined;
     const model = await deps.resolveContextModel(nodeId, node.model);
-    const systemPrompt = isDelegatedNode(node)
-      ? systemPromptFor(node)
-      : [node.systemPrompt || getDefaultSystemPrompt(), compileAvailableSkillsIndex(catalogFor(nodeId).skills)].filter(Boolean).join("\n\n");
+    // Must match the prompt and tool declarations the engine dispatches for this node.
+    const systemPrompt = effectiveSystemPrompt ?? systemPromptFor(node);
     const tools = toolsFor(nodeId);
     const toolText = JSON.stringify(tools.map((tool) => ({
       name: tool.name,
@@ -762,22 +765,41 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     return [node.systemPrompt || getDefaultSystemPrompt(), permissionInstructionsFor(store.getSettings().permissions), TODO_PLAN_SYSTEM_PROMPT, FILE_TOOL_PATH_GUIDANCE, memoryPrompt, skillIndex].filter(Boolean).join("\n\n");
   }
 
-  async function refreshMemoryPrompt(node: CanvasNode, handle: EngineHandle, text: string, supplementalContext?: string): Promise<void> {
-    if (isDelegatedNode(node)) {
-      handle.setSystemPrompt?.([systemPromptFor(node), supplementalContext].filter(Boolean).join("\n\n"));
-      return;
-    }
-    if (!deps.memory) {
-      if (supplementalContext) handle.setSystemPrompt?.([systemPromptFor(node), supplementalContext].join("\n\n"));
-      return;
+  async function refreshMemoryPrompt(node: CanvasNode, handle: EngineHandle, text: string, supplementalContext?: string): Promise<string> {
+    const fallbackPrompt = [systemPromptFor(node), supplementalContext].filter(Boolean).join("\n\n");
+    if (isDelegatedNode(node) || !deps.memory) {
+      handle.setSystemPrompt?.(fallbackPrompt);
+      return fallbackPrompt;
     }
     try {
       const result = await deps.memory.retrieve(node.sessionId, { text, projectId: node.projectId });
-      handle.setSystemPrompt?.([systemPromptFor(node), result.reminder, supplementalContext].filter(Boolean).join("\n\n"));
+      const prompt = [systemPromptFor(node), result.reminder, supplementalContext].filter(Boolean).join("\n\n");
+      handle.setSystemPrompt?.(prompt);
       if (result.issues.length > 0) events.emit(node.id, "memory", { state: "diagnostic", issues: result.issues });
+      return prompt;
     } catch (error) {
+      handle.setSystemPrompt?.(fallbackPrompt);
       events.emit(node.id, "memory", { state: "diagnostic", issues: [error instanceof Error ? error.message : String(error)] });
+      return fallbackPrompt;
     }
+  }
+
+  /**
+   * Surface a fixed-context overflow after turn-local composition (recall, file context)
+   * changed the send-time inputs. Keeps the existing behavior: the request still proceeds
+   * and the provider remains the authority, exactly as for the preflight estimate.
+   */
+  async function checkRequestCapacity(node: CanvasNode, systemPrompt: string, pendingUserInput: AgentMessage): Promise<void> {
+    if (!deps.resolveContextModel) return;
+    const budget = await contextBudgetOf(node.id, pendingUserInput, systemPrompt);
+    if (budget?.status !== "fixed-context-overflow" || budget.safeInputBudget <= 0) return;
+    events.emit(node.id, "compaction", {
+      state: "failed",
+      trigger: "overflow",
+      at: clock.now(),
+      reason: "fixed-context-overflow",
+      error: "Fixed context exceeds the selected model input budget.",
+    });
   }
 
   function effectiveMessages(node: CanvasNode): AgentMessage[] {
@@ -1089,7 +1111,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
             return taskResult("Parent turn is no longer active.", { outcome: "cancelled" }, true);
           }
           const roots = sourceRootsFor(parent.id);
-          const capabilities = ["now", "calc", "project_list_files", "read", "project_find_files", "project_grep", ...(store.getSettings().permissions.networkAccess ? ["web_fetch"] : [])];
+          const capabilities = ["now", "calc", "read", "project_find_files", "project_grep", ...(store.getSettings().permissions.networkAccess ? ["web_fetch"] : [])];
           const delegation: DelegationMetadata = {
             source: { nodeId: parent.id, turnId: active.turnId, toolCallId: ctx.toolCallId },
             task: parsed,
@@ -1345,7 +1367,10 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
   // ---- 转写编排（截断 / 追加增量 / 续写 / 提问）------------------------------
 
   function syncTranscript(handle: EngineHandle, node: CanvasNode) {
-    handle.syncMessages(effectiveMessages(node));
+    const declaredTotal = toolsFor(node.id).length;
+    const mcp = deps.mcp?.catalogCountsSync(node.id);
+    const eligibleTotal = mcp ? declaredTotal - mcp.declared + mcp.eligible : declaredTotal;
+    handle.syncMessages(effectiveMessages(node), { eligibleToolCount: eligibleTotal });
   }
 
   function truncateTranscript(node: CanvasNode, seqFrom: number, handle?: EngineHandle) {
@@ -1373,7 +1398,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
 
   function appendDelta(node: CanvasNode, handle: EngineHandle, from: number, turnId?: string) {
     const nextMessages: AgentMessage[] = handle?.messages ?? [];
-    const delta = nextMessages.slice(from);
+    const delta = nextMessages.slice(from).filter((message) => roleOf(message) !== "system");
     if (delta.length > 0) {
       const llmMetric = turnId
         ? [...(store.listMetrics?.({ nodeId: node.id }) ?? [])].reverse().find((metric) => metric.kind === "llm" && metric.turnId === turnId)
@@ -1734,13 +1759,16 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
               ]
             : modelText;
         const userMessage: AgentMessage = { role: "user", content, timestamp: clock.now() };
-        await refreshMemoryPrompt(node, handle, text, fileContext);
+        const effectivePrompt = await refreshMemoryPrompt(node, handle, text, fileContext);
         await maybeCompactNode(node, "threshold", {
           turnId: activeTurn?.turnId,
           signal: activeTurn?.signal,
           handle,
           pendingUserInput: userMessage,
         });
+        // Re-measure after preflight compaction and turn-local composition, so a prompt
+        // that no longer fits is surfaced with the same diagnostics as the preflight.
+        await checkRequestCapacity(node, effectivePrompt, userMessage);
         const persistedUser = persisted(userMessage, {
           ...(mentionResolution.files.length > 0
             ? { fileMentions: mentionResolution.files.map(({ root, path }) => ({ root, path })) }
@@ -1851,6 +1879,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
       },
       prepare: async (handle) => {
         truncateTranscript(node, lastUser + 1, handle);
+        handle.setSystemPrompt?.(systemPromptFor(node));
         await maybeCompactNode(node, "threshold", { turnId: activeTurn?.turnId, signal: activeTurn?.signal, handle });
         return { kind: "continue", from: effectiveMessages(node).length };
       },
@@ -1890,6 +1919,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
       },
       prepare: async (handle) => {
         truncateTranscript(node, arg.seq, handle);
+        handle.setSystemPrompt?.(systemPromptFor(node));
         await maybeCompactNode(node, "threshold", { turnId: activeTurn?.turnId, signal: activeTurn?.signal, handle });
         const userMessage: AgentMessage = { role: "user", content: text, timestamp: clock.now() };
         return { kind: "prompt", message: userMessage, from: effectiveMessages(node).length };

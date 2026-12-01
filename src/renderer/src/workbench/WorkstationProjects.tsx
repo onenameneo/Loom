@@ -80,15 +80,15 @@ export function WorkstationProjects({ ctx, onOpen }: { ctx: SurfaceCtx; onOpen: 
     }
   }
 
-  async function confirmAdd() {
-    if (!selected.size) return;
-    const result = await ctx.addExternalProjects?.([...selected]);
+  async function addProjects(cwds: string[]) {
+    const result = await ctx.addExternalProjects?.(cwds);
     if (result?.ok) {
+      setError(null);
       setDialogOpen(false);
       setSelected(new Set());
       setCandidates(null);
     } else {
-      setError(result?.message ?? "添加失败。");
+      setError(result?.message ?? t("monitor.addFailed"));
     }
   }
 
@@ -145,11 +145,11 @@ export function WorkstationProjects({ ctx, onOpen }: { ctx: SurfaceCtx; onOpen: 
         </button>
       </div>
 
-      {error && <div className="sb-hint px-[9px] pb-[6px] text-[11px] text-loom-err">{error}</div>}
+      {error && !dialogOpen && <div className="sb-hint px-[9px] pb-[6px] text-[11px] text-loom-err">{error}</div>}
 
       {projects.length === 0 ? (
         <div className="sb-hint px-[9px] pb-[6px] pt-[2px] text-[11px] text-loom-faint">
-          还没有工作站项目。添加一个 Claude / Codex 用过的目录。
+          {t("monitor.addHint")}
         </div>
       ) : (
         projects.map((project) => {
@@ -288,10 +288,11 @@ export function WorkstationProjects({ ctx, onOpen }: { ctx: SurfaceCtx; onOpen: 
           <div>
             <h3 className="text-[14px] font-semibold">添加工作站项目</h3>
             <p className="mt-1 text-[11.5px] text-loom-muted">
-              来自本机 Claude 与 Codex 历史；只添加你选中的目录。
+              {t("monitor.addHint")}
             </p>
           </div>
 
+          {error && <div role="alert" className="text-[12px] text-loom-err">{error}</div>}
           <div className="min-h-[120px] flex-1 overflow-y-auto rounded-loom-md border border-loom-border">
             {loading && <div className="p-loom-4 text-[12px] text-loom-muted">正在扫描本机历史…</div>}
             {!loading && candidates?.length === 0 && (
@@ -333,6 +334,16 @@ export function WorkstationProjects({ ctx, onOpen }: { ctx: SurfaceCtx; onOpen: 
           </div>
 
           <div className="flex items-center justify-end gap-loom-2">
+            <button type="button" className={buttonClassName("default")} onClick={async () => {
+              try {
+                const cwd = await ctx.pickExternalAgentDir?.();
+                if (cwd) await addProjects([cwd]);
+              } catch (error) {
+                setError(error instanceof Error ? error.message : t("dialog.pickFolderFailed"));
+              }
+            }}>
+              {t("monitor.chooseFolder")}
+            </button>
             <button type="button" className={buttonClassName("default")} onClick={() => setDialogOpen(false)}>
               取消
             </button>
@@ -340,7 +351,7 @@ export function WorkstationProjects({ ctx, onOpen }: { ctx: SurfaceCtx; onOpen: 
               type="button"
               className={buttonClassName("primary")}
               disabled={!selected.size}
-              onClick={() => void confirmAdd()}
+              onClick={() => void addProjects([...selected])}
             >
               添加 {selected.size || ""}
             </button>

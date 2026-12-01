@@ -8,10 +8,10 @@ import type {
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Message } from "@earendil-works/pi-ai";
+import type { Api, Message, Model, Models, SystemMessage } from "@earendil-works/pi-ai";
 import type { AgentTool } from "../core/tool";
 import type { EngineCacheEntry, EngineFactory, EngineHandle, EventSinkPort, HookDispatcher, NodeInit } from "../ports";
-import { adaptAgentToolsToPi, consumePiErrorClassification } from "./piTools";
+import { adaptAgentToolsToPi } from "./piTools";
 import type { StoredModelSelection } from "../../modelConfig/modelRef";
 import { ModelRegistry } from "../../modelConfig/registry";
 import { createRuntimeModelsFromRegistry } from "../../modelConfig/runtimeModels";
@@ -30,6 +30,8 @@ import { defaultSystemPrompt, type SystemPromptLocale } from "../../../common/sy
 // ---------------------------------------------------------------------------
 
 const TRACE_TEXT_PREVIEW = 600;
+const TRACE_SYSTEM_PROMPT_PREVIEW = 1_200;
+const TRACE_TOOL_NAMES_LIMIT = 32;
 const TRACE_MESSAGE_HEAD = 8;
 const TRACE_MESSAGE_TAIL = 12;
 const MAX_ENDED_LLM_REQUESTS = 128;
@@ -103,6 +105,13 @@ export interface ResolvedModelConfig {
   apiKey?: string;
 }
 
+export interface PiRuntimeModelContext {
+  model: Model<Api>;
+  streamSimple: Models["streamSimple"];
+  getApiKey?: () => Promise<string | undefined> | string | undefined;
+  configStamp: string;
+}
+
 export interface PiEngineDeps {
   events: EventSinkPort;
   /** 读取旧 Settings access 兼容结构；实际模型由 registry/scoped settings 解析。 */
@@ -121,10 +130,12 @@ export interface PiEngineDeps {
   dispatcher: HookDispatcher;
   /** 当前节点活跃 outer turn id；仅用于把工具调用与应用 turn 相关联。 */
   getCurrentTurnId?: (nodeId: string) => string | undefined;
+  /** 可选模型运行时解析覆写（用于真实 Pi loop 集成测试注入捕获式假 provider）。 */
+  resolveRuntimeModel?: (nodeId: string, selection?: StoredModelSelection) => Promise<PiRuntimeModelContext>;
 }
 
 export function createPiEngine(deps: PiEngineDeps): EngineFactory {
-  const { events, resolveModel, getLocale, buildContext, getNodeInit, getTools, getProjectRoot, dispatcher, getCurrentTurnId } = deps;
+  const { events, resolveModel, getLocale, buildContext, getNodeInit, getTools, getProjectRoot, dispatcher, getCurrentTurnId, resolveRuntimeModel } = deps;
 
   function fileStamp(filePath: string | undefined) {
     if (!filePath || !existsSync(filePath)) return `${filePath ?? ""}:missing`;
@@ -163,22 +174,8 @@ export function createPiEngine(deps: PiEngineDeps): EngineFactory {
     return model;
   }
 
-  function wrap(agent: Agent): EngineHandle {
-    return {
-      prompt: (msg) => agent.prompt(msg),
-      continue: () => agent.continue(),
-      abort: () => agent.abort?.(),
-      reset: () => agent.reset?.(),
-      get messages() {
-        return agent.state.messages as AgentMessage[];
-      },
-      syncMessages: (msgs) => {
-        agent.state.messages = [...msgs];
-      },
-      setSystemPrompt: (prompt) => {
-        agent.state.systemPrompt = prompt;
-      },
-    };
+  function nonSystemMessages(messages: readonly AgentMessage[]): AgentMessage[] {
+    return messages.filter((msg) => (msg as { role?: string })?.role !== "system");
   }
 
   function attributedStream(stream: any, ref: { providerId: string; modelId: string }) {
@@ -206,10 +203,29 @@ export function createPiEngine(deps: PiEngineDeps): EngineFactory {
     };
   }
 
+  async function resolveRuntime(nodeId: string, selection?: StoredModelSelection): Promise<PiRuntimeModelContext> {
+    if (resolveRuntimeModel) return resolveRuntimeModel(nodeId, selection);
+    const modelContext = await loadRegistryContext(nodeId);
+    const model = await buildModel(modelContext, selection);
+    return {
+      model,
+      streamSimple: (requestModel, context, options) => modelContext.models.streamSimple(requestModel, context, options),
+      getApiKey: async () => modelContext.registry.requireProviderSecret(String(model.provider)).apiKey,
+      configStamp: modelContext.configStamp,
+    };
+  }
+
   async function build(nodeId: string): Promise<EngineCacheEntry> {
     const init = getNodeInit(nodeId);
-    const [{ Agent }, modelContext] = await Promise.all([import("@earendil-works/pi-agent-core"), loadRegistryContext(nodeId)]);
-    const model = await buildModel(modelContext, init?.model);
+    const [{ Agent }, piAi, runtimeModel] = await Promise.all([
+      import("@earendil-works/pi-agent-core"),
+      import("@earendil-works/pi-ai"),
+      resolveRuntime(nodeId, init?.model),
+    ]);
+    const { createInitialSystemMessage, getCurrentSystemMessage, getCurrentSystemPrompt, getCurrentTools, toToolDeclaration } = piAi;
+    const { model } = runtimeModel;
+    let currentSystemPrompt = init?.systemPrompt || defaultSystemPrompt(getLocale?.());
+    let eligibleToolCount = getTools(nodeId).length;
     let requestSeq = 0;
     let activeLlmRequestId: string | undefined;
     let latestLlmRequestId: string | undefined;
@@ -248,12 +264,12 @@ export function createPiEngine(deps: PiEngineDeps): EngineFactory {
       llmFirstTokenAt.delete(requestId);
       if (activeLlmRequestId === requestId) activeLlmRequestId = undefined;
     };
-    const agent = new Agent({
+    const agent: Agent = new Agent({
       initialState: {
-        systemPrompt: init?.systemPrompt || defaultSystemPrompt(getLocale?.()),
+        systemPrompt: currentSystemPrompt,
         model,
         thinkingLevel: init?.thinkingLevel,
-        messages: [...(init?.messages ?? [])],
+        messages: nonSystemMessages(init?.messages ?? []),
         tools: adaptAgentToolsToPi(getTools(nodeId)),
       },
       streamFn: (requestModel, context, options) => {
@@ -263,6 +279,12 @@ export function createPiEngine(deps: PiEngineDeps): EngineFactory {
         activeLlmRequestId = requestId;
         latestLlmRequestId = requestId;
         llmStartedAt.set(requestId, startedAt);
+        // Observe the logical request actually dispatched: the transcript's system
+        // messages declare the prompt and tools; no live catalog lookup is re-derived.
+        const declaredTools = getCurrentTools(context.messages).map((tool) => tool.name);
+        const toolCount = declaredTools.length;
+        const messageCount = context.messages.length;
+        const requestSystemPrompt = getCurrentSystemPrompt(context.messages);
         dispatcher.telemetry({
           type: "llm_start",
           nodeId,
@@ -273,23 +295,73 @@ export function createPiEngine(deps: PiEngineDeps): EngineFactory {
           at: startedAt,
           attributes: {
             model: { provider: ref.providerId, id: ref.modelId },
-            systemPrompt: init?.systemPrompt || defaultSystemPrompt(getLocale?.()),
+            systemPrompt: previewText(requestSystemPrompt, TRACE_SYSTEM_PROMPT_PREVIEW),
+            systemPromptTruncated: requestSystemPrompt.length > TRACE_SYSTEM_PROMPT_PREVIEW,
             messages: summarizeMessages(context.messages),
-            messageCount: context.messages.length,
-            tools: getTools(nodeId).map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })),
+            messageCount,
+            tools: declaredTools.slice(0, TRACE_TOOL_NAMES_LIMIT).map((name) => ({ name })),
+            toolCount,
+            eligibleToolCount,
             options,
           },
         });
         try {
-          return attributedStream(modelContext.models.streamSimple(requestModel, context, options), ref);
+          return attributedStream(runtimeModel.streamSimple(requestModel, context, options), ref);
         } catch (error) {
           endLlm(requestId, { provider: ref.providerId, model: ref.modelId }, "error");
           throw attributeModelError(error, ref);
         }
       },
-      getApiKey: async () => modelContext.registry.requireProviderSecret(String(model.provider)).apiKey,
-      // ★ 分支上下文引擎：本节点发消息前，委托 ① 核心装配上下文。
-      convertToLlm: (own: AgentMessage[]) => buildContext(nodeId, own),
+      getApiKey: async () => runtimeModel.getApiKey?.(),
+      // Tool discovery can activate a different subset between requests in a turn.
+      // `prepareNextTurn` runs before the loop announces tool changes, so the next
+      // request declares the newly activated tools; `prepareRequest` keeps the
+      // executable loadout in sync with what was declared.
+      prepareNextTurnWithContext: async ({ context }) => {
+        const tools = adaptAgentToolsToPi(getTools(nodeId));
+        agent.state.tools = tools;
+        return { context: { ...context, tools } };
+      },
+      prepareRequest: async ({ context }) => {
+        const tools = adaptAgentToolsToPi(getTools(nodeId));
+        agent.state.tools = tools;
+        return { context: { ...context, tools } };
+      },
+      // ★ 分支上下文引擎：本节点发消息前，委托 ① 核心装配上下文，并保留 Pi 1.7 transcript 中的 system 消息。
+      convertToLlm: async (own: AgentMessage[]): Promise<Message[]> => {
+        const systemAtOffset: Array<{ llmOffset: number; message: SystemMessage }> = [];
+        const nonSystem: AgentMessage[] = [];
+        let llmCount = 0;
+        for (const msg of own) {
+          const role = (msg as { role?: string })?.role;
+          if (role === "system") {
+            systemAtOffset.push({ llmOffset: llmCount, message: msg as unknown as SystemMessage });
+          } else {
+            nonSystem.push(msg);
+            if (role === "user" || role === "assistant" || role === "toolResult") llmCount += 1;
+          }
+        }
+        const projected = (await buildContext(nodeId, nonSystem)).filter((msg) => msg.role !== "system");
+        if (systemAtOffset.length === 0) {
+          const head = createInitialSystemMessage(currentSystemPrompt, agent.state.tools.map(toToolDeclaration));
+          return head ? [head, ...projected] : projected;
+        }
+        if (projected.length === llmCount) {
+          const out: Message[] = [];
+          let sysIndex = 0;
+          for (let i = 0; i <= projected.length; i += 1) {
+            while (sysIndex < systemAtOffset.length && systemAtOffset[sysIndex]!.llmOffset === i) {
+              out.push(systemAtOffset[sysIndex]!.message);
+              sysIndex += 1;
+            }
+            if (i < projected.length) out.push(projected[i]!);
+          }
+          return out;
+        }
+        const head = getCurrentSystemMessage(own as unknown as Message[])
+          ?? createInitialSystemMessage(currentSystemPrompt, agent.state.tools.map(toToolDeclaration));
+        return head ? [head, ...projected] : projected;
+      },
       // ★ Hook 扩展面（装一次即冻结）：pi 的钩子映射成中性上下文，转交分发器。
       //   空注册表下：transformContext 恒等、before/after 返回 undefined → 行为中性。
       transformContext: (messages: AgentMessage[]) => dispatcher.contextTransform(messages),
@@ -331,8 +403,6 @@ export function createPiEngine(deps: PiEngineDeps): EngineFactory {
         return undefined;
       },
       afterToolCall: async ({ toolCall, args, result, isError }: AfterToolCallContext) => {
-        const adapterIsError = consumePiErrorClassification(result);
-        const normalizedIsError = adapterIsError ?? isError;
         const startedAt = toolStartedAt.get(toolCall.id);
         toolStartedAt.delete(toolCall.id);
         const usage = normalizeLlmUsage(result.usage, { source: "provider", exact: true });
@@ -343,12 +413,12 @@ export function createPiEngine(deps: PiEngineDeps): EngineFactory {
           args,
           content: result.content,
           details: result.details,
-          isError: normalizedIsError,
+          isError,
           usage: result.usage,
         });
         const finalContent = override?.content ?? result.content;
         const finalDetails = "details" in (override ?? {}) ? override?.details : result.details;
-        const finalIsError = override?.isError ?? normalizedIsError;
+        const finalIsError = override?.isError ?? isError;
         dispatcher.telemetry({
           type: "tool_end",
           nodeId,
@@ -361,9 +431,9 @@ export function createPiEngine(deps: PiEngineDeps): EngineFactory {
           ...(usage ? { usage } : {}),
           attributes: { arguments: args, result: finalContent, details: finalDetails, isError: finalIsError },
         });
-        if (!override && adapterIsError === undefined) return undefined;
+        if (!override) return undefined;
         return {
-          ...(override ?? {}),
+          ...override,
           isError: finalIsError,
         };
       },
@@ -410,8 +480,30 @@ export function createPiEngine(deps: PiEngineDeps): EngineFactory {
       dispatcher.event(nodeId, event);
     });
 
-    const handle = wrap(agent);
-    return { agent, handle, configStamp: modelContext.configStamp };
+    const replaceTranscriptHead = (nextMessages: readonly AgentMessage[]) => {
+      const head = createInitialSystemMessage(currentSystemPrompt, agent.state.tools.map(toToolDeclaration));
+      const conversation = nonSystemMessages(nextMessages);
+      agent.state.messages = head ? [head as unknown as AgentMessage, ...conversation] : conversation;
+    };
+
+    const handle: EngineHandle = {
+      prompt: (msg) => agent.prompt(msg),
+      continue: () => agent.continue(),
+      abort: () => agent.abort?.(),
+      reset: () => agent.reset?.(),
+      get messages() {
+        return nonSystemMessages(agent.state.messages as AgentMessage[]);
+      },
+      syncMessages: (msgs, declaration) => {
+        if (declaration) eligibleToolCount = declaration.eligibleToolCount;
+        replaceTranscriptHead(msgs);
+      },
+      setSystemPrompt: (prompt) => {
+        currentSystemPrompt = prompt;
+        replaceTranscriptHead(agent.state.messages as AgentMessage[]);
+      },
+    };
+    return { agent, handle, configStamp: runtimeModel.configStamp };
   }
 
   return {

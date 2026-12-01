@@ -56,6 +56,7 @@ export function Composer({
   modelPending = false,
   modelsLoading = false,
   modelSwitcherDisabled,
+  onOpenModels,
   onRefreshModels,
   modelFooterHint,
   topAccessory,
@@ -97,6 +98,7 @@ export function Composer({
   modelPending?: boolean;
   modelsLoading?: boolean;
   modelSwitcherDisabled?: boolean;
+  onOpenModels?: () => void;
   onRefreshModels?: () => void;
   modelFooterHint?: string;
   topAccessory?: ReactNode;
@@ -724,6 +726,7 @@ export function Composer({
               preferOptionName={external}
               loading={modelsLoading}
               pending={modelPending}
+              onOpen={onOpenModels}
               onRefresh={onRefreshModels}
               footerHint={modelFooterHint}
               disabled={modelSwitcherDisabled ?? busy}

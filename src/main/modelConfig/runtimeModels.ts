@@ -53,9 +53,11 @@ export async function createRuntimeModelsFromRegistry(registry: ModelRegistry) {
   models.clearProviders();
 
   for (const provider of registry.listProviders()) {
+    const supportedModels = provider.models.filter((model) => isSupportedRuntimeApi(model.api));
     const apiEntries = await Promise.all(
-      [...new Set(provider.models.filter((model) => isSupportedRuntimeApi(model.api)).map((model) => model.api))].map(async (api) => [api, await apiStreams(api)] as const),
+      [...new Set(supportedModels.map((model) => model.api))].map(async (api) => [api, await apiStreams(api)] as const),
     );
+    if (apiEntries.length === 0) continue;
     const apiMap = Object.fromEntries(apiEntries) as Partial<Record<Api, ProviderStreams>>;
     const secret = registry.requireProviderSecret(provider.id);
     const explicitApiKey = secret.apiKey
@@ -83,7 +85,7 @@ export async function createRuntimeModelsFromRegistry(registry: ModelRegistry) {
         baseUrl: provider.baseUrl,
         headers: secret.headers,
         auth,
-        models: provider.models.filter((model) => isSupportedRuntimeApi(model.api)).map((model) => model.runtimeModel),
+        models: supportedModels.map((model) => model.runtimeModel),
         api: apiMap,
       }),
     );

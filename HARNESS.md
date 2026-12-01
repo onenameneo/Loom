@@ -133,6 +133,15 @@ Loom 遵循 pi-coding-agent 的类型构造方式，但不把 pi 类型误当成
 - `convertToLlm` 是材料降级为原子的唯一出口：保留 `Message`，转换需要送达模型的 Loom 消息，过滤纯 UI 消息；返回安全回退而非抛错。
 - Hook 覆写必须覆盖 pi 的完整字段语义。当前 `ResultOverride` 与 `AfterToolCallResult` 对齐：`content`、`details`、`isError`、`usage`、`terminate`，均按字段替换、无深合并。
 
+## 4.1.1 transcript 归属与请求边界（Pi 1.7）
+
+- **Loom 拥有持久化历史**：节点 `messages` 是 append-only 原始记录；注意 `pi-ai@1.7` 把 system 消息也放进 transcript，用 `role: "system"` 承载 prompt 和工具声明。Loom 的过滤器只放行 `user` / `assistant` / `toolResult`，所以适配器必须在入口剥离 system 条目，并在投影时把 prompt 作为 leading system 消息重新注入。
+- **适配边界**：`piEngine` 的 `convertToLlm` 负责把 Pi 的 system 消息按其相对位置重新插回 Loom 投影（保持 mid-turn 工具变更顺序）；位置对不上时折叠成 leading system 消息做安全回退。`EngineHandle.messages` 对 ② 只暴露非 system 消息，`appendDelta` 再兜底过滤，确保 system patch 不写库、不进 UI。
+- **请求准备**：`prepareNextTurnWithContext` / `prepareRequest` 在每次 provider 请求前用 `getTools(nodeId)` 刷新声明；工具发现激活的新子集会在下一次请求被声明，执行侧同步使用同一份 tool set。`llm_start` 从实际派发的 transcript 取有界摘要、声明数与目录数，不再回读 init 或完整 catalog。
+- **MCP 发现与审批**：`mcp/provider.ts` 按节点/项目冻结目录；声明 token 预算（默认 4096）内直出，超出则只声明本地 `mcp_search_tools`。搜索只从当前快照的获准工具里匹配并按预算激活下一请求的声明，**不替代审批、不执行工具**；`mcpToolFromCatalog` 的原 permission gate 仍是唯一执行授权。
+
+回滚：A 阶段失败时恢复 Pi 两包版本、lockfile 与适配变更，无数据迁移；B 阶段若检索效果不佳，可将 provider 的 `declarationAllowanceTokens` 调大（或回退为直出），保留已验证的 SDK 升级、分页与 Trace 修复。
+
 ## 4.2 Hook 代码规范
 
 `src/main/agent/hooks/` 是 Loom agent runtime hook 的唯一实现目录，采用 Claude Code 式“hook catalog”组织方式。这里的 hook 指 pi agent runtime 的四个接缝：`onToolCall`、`onToolResult`、`onContextTransform`、`onEvent`；不要和工作站里 Claude Code hooks / Codex notify 的外部活动采集混用。

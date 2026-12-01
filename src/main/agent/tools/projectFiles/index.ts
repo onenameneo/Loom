@@ -28,6 +28,7 @@ import {
   resolveInside,
   resolveMutationTarget,
   selectProjectRoot,
+  type ProjectRoot,
   withFileMutationQueue,
   type ExternalFileTarget,
   type ProjectFileTarget,
@@ -166,49 +167,36 @@ function targetDetails(target: FileTarget): Record<string, unknown> {
     : { path: target.relativePath, absolutePath: target.absolutePath };
 }
 
+async function listDirectory(root: ProjectRoot, path?: string, limit?: number, signal?: AbortSignal) {
+  const directory = await resolveInside(root, path ?? ".");
+  const stat = await fs.stat(directory);
+  if (!stat.isDirectory()) throw new Error("Path is not a directory.");
+  const maxEntries = boundedInteger(limit, DEFAULT_MAX_ENTRIES, MAX_ENTRIES);
+  const entries = await fs.readdir(directory, { withFileTypes: true });
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  const lines: string[] = [];
+  let outputLimitReached = false;
+  for (const entry of entries.slice(0, maxEntries)) {
+    abortIfNeeded(signal);
+    await resolveInside(root, relativeProjectPath(root, join(directory, entry.name)));
+    const type = entry.isDirectory() ? "dir" : entry.isFile() ? "file" : entry.isSymbolicLink() ? "link" : "other";
+    if (!appendBounded(lines, `${type} ${entry.name}`)) {
+      outputLimitReached = true;
+      break;
+    }
+  }
+  const returnedEntries = lines.length;
+  const reason = outputLimitReached ? "output" : entries.length > maxEntries ? "entries" : undefined;
+  return textResult(lines.join("\n"), {
+    path: relativeProjectPath(root, directory),
+    returnedEntries,
+    totalEntries: entries.length,
+    truncation: truncation(reason),
+  });
+}
+
 export function createProjectFileTools(sourceRoots: string[], options: ProjectFileToolOptions = {}): ReadonlyAgentTool[] {
   if (sourceRoots.length === 0 && !options.memory && !isFullAccess(options) && (options.getWritableRoots?.().length ?? 0) === 0) return [];
-
-  const listFiles: ReadonlyAgentTool<{ root?: string; path?: string; maxEntries?: number }, unknown> = {
-    name: "project_list_files",
-    label: "List Project Files",
-    description: "List direct files and folders inside one source root of the current Loom Project.",
-    parameters: Type.Object({
-      root: Type.Optional(Type.String({ description: "One configured Project source root. Defaults to the first." })),
-      path: Type.Optional(Type.String({ description: "Relative directory path inside the selected source root." })),
-      maxEntries: Type.Optional(Type.Number({ description: "Maximum entries to return." })),
-    }),
-    readOnly: true,
-    execute: async ({ args, signal }) => {
-      abortIfNeeded(signal);
-      const root = await selectProjectRoot(sourceRoots, args.root);
-      const directory = await resolveInside(root, args.path ?? ".");
-      const stat = await fs.stat(directory);
-      if (!stat.isDirectory()) throw new Error("Path is not a directory.");
-      const maxEntries = boundedInteger(args.maxEntries, DEFAULT_MAX_ENTRIES, MAX_ENTRIES);
-      const entries = await fs.readdir(directory, { withFileTypes: true });
-      entries.sort((a, b) => a.name.localeCompare(b.name));
-      const lines: string[] = [];
-      let outputLimitReached = false;
-      for (const entry of entries.slice(0, maxEntries)) {
-        abortIfNeeded(signal);
-        await resolveInside(root, relativeProjectPath(root, join(directory, entry.name)));
-        const type = entry.isDirectory() ? "dir" : entry.isFile() ? "file" : entry.isSymbolicLink() ? "link" : "other";
-        if (!appendBounded(lines, `${type} ${entry.name}`)) {
-          outputLimitReached = true;
-          break;
-        }
-      }
-      const returnedEntries = lines.length;
-      const reason = outputLimitReached ? "output" : entries.length > maxEntries ? "entries" : undefined;
-      return textResult(lines.join("\n"), {
-        path: relativeProjectPath(root, directory),
-        returnedEntries,
-        totalEntries: entries.length,
-        truncation: truncation(reason),
-      });
-    },
-  };
 
   const readFile: ReadonlyAgentTool<{ root?: string; path: string; offset?: number; limit?: number }, unknown> = {
     name: "read",
@@ -293,20 +281,21 @@ export function createProjectFileTools(sourceRoots: string[], options: ProjectFi
     },
   };
 
-  const findFiles: ReadonlyAgentTool<{ root?: string; path?: string; pattern: string; limit?: number }, unknown> = {
+  const findFiles: ReadonlyAgentTool<{ root?: string; path?: string; pattern?: string; limit?: number }, unknown> = {
     name: "project_find_files",
     label: "Find Project Files",
-    description: "Find files by glob pattern inside the current Loom Project source root.",
+    description: "List direct files and folders, or recursively find files matching a glob inside the selected Project source root.",
     parameters: Type.Object({
       root: Type.Optional(Type.String({ description: "One configured Project source root. Defaults to the first." })),
       path: Type.Optional(Type.String({ description: "Relative directory or file path to search." })),
-      pattern: Type.String({ description: "Glob pattern, for example src/**/*.ts." }),
-      limit: Type.Optional(Type.Number({ description: "Maximum matching files to return." })),
+      pattern: Type.Optional(Type.String({ description: "Glob pattern, for example src/**/*.ts. Omit to list a directory." })),
+      limit: Type.Optional(Type.Number({ description: "Maximum entries to return." })),
     }),
     readOnly: true,
     execute: async ({ args, signal }) => {
       abortIfNeeded(signal);
       const root = await selectProjectRoot(sourceRoots, args.root);
+      if (args.pattern === undefined) return listDirectory(root, args.path, args.limit, signal);
       const pattern = globRegex(args.pattern);
       const limit = boundedInteger(args.limit, DEFAULT_FIND_LIMIT, MAX_ENTRIES);
       const walked = await walkProjectFiles(root, args.path, signal);
@@ -406,7 +395,7 @@ export function createProjectFileTools(sourceRoots: string[], options: ProjectFi
     },
   };
 
-  return [readFile, ...(sourceRoots.length > 0 ? [listFiles, findFiles, grep] : [])];
+  return [readFile, ...(sourceRoots.length > 0 ? [findFiles, grep] : [])];
 }
 
 interface WriteArgs {

@@ -1,27 +1,45 @@
 import type { AgentTool } from "../agent/core/tool";
-import type { McpClientLike, McpConnectionManager } from "./connection";
+import type { McpClientLike, McpConnectionHandle, McpConnectionManager } from "./connection";
 import { discoverMcpCatalog, catalogDiagnosticsAsMcpDiagnostics } from "./catalog";
 import { mcpToolFromCatalog } from "./tools";
+import { createMcpToolSearch, estimateDeclarationTokens } from "./toolSearch";
 import { isMcpToolExposed, type McpResolvedServer } from "./store";
 import { globalMcpPath, loadMcpConfiguration, saveMcpServerConfig } from "./store";
 import { normalizeMcpServerConfig, type McpServerConfig } from "./config";
 import { createMcpConfigTool } from "./configTool";
-import type { McpCatalog } from "./types";
+import type { McpCatalog, McpCatalogTool } from "./types";
 import { resolvedMcpServerKey } from "./identity";
 
 export interface McpProjectContext { projectId: string; projectName?: string; projectRoot: string; }
+
+interface NodeMcpSnapshot {
+  key: string;
+  configTool: AgentTool;
+  /** Every eligible tool in the node's current turn snapshot. */
+  eligible: Array<{ tool: McpCatalogTool; handle: McpConnectionHandle }>;
+  /** Declared subset while the catalog exceeds the allowance. */
+  searchTool?: AgentTool;
+  /** True when the whole eligible set fits the declaration allowance. */
+  direct: boolean;
+}
+
+/** MCP declaration allowance: 10% of the model input budget, capped at 4096 estimated tokens. */
+export const DEFAULT_MCP_DECLARATION_ALLOWANCE_TOKENS = 4_096;
 
 export interface McpToolProviderOptions {
   manager: McpConnectionManager;
   resolveServers: (nodeId?: string) => McpResolvedServer[] | Promise<McpResolvedServer[]>;
   resolveProjectContext?: (nodeId: string) => McpProjectContext | undefined;
   homeDir?: string;
+  declarationAllowanceTokens?: number;
 }
 export interface McpToolProvider {
   toolsFor(nodeId: string): Promise<AgentTool[]>;
   prepare(nodeId: string): Promise<AgentTool[]>;
   refresh(server: McpResolvedServer): Promise<McpCatalog | undefined>;
   toolsForSync(nodeId: string): AgentTool[];
+  /** MCP counts for the node's turn snapshot, excluding non-MCP tools. */
+  catalogCountsSync(nodeId: string): { declared: number; eligible: number };
   invalidate(nodeId: string): void;
   markToolsChanged(serverKey: string): void;
   catalogFor(serverId: string, serverKey?: string): McpCatalog | undefined;
@@ -31,8 +49,10 @@ export interface McpToolProvider {
 export function createMcpToolProvider(options: McpToolProviderOptions): McpToolProvider {
   const catalogs = new Map<string, McpCatalog>();
   const staleCatalogs = new Set<string>();
-  const nodeSnapshots = new Map<string, AgentTool[]>();
+  const nodeSnapshots = new Map<string, NodeMcpSnapshot>();
+  const activatedTools = new Map<string, string[]>();
   const homeDir = options.homeDir;
+  const allowance = options.declarationAllowanceTokens ?? DEFAULT_MCP_DECLARATION_ALLOWANCE_TOKENS;
 
   async function saveConfig(input: unknown, context?: McpProjectContext): Promise<McpServerConfig> {
     const normalized = normalizeMcpServerConfig(input);
@@ -63,7 +83,7 @@ export function createMcpToolProvider(options: McpToolProviderOptions): McpToolP
     const handle = await options.manager.connect(server.config, { serverKey, scope: server.scope, projectId: server.projectId, sourcePath: server.sourcePath });
     if (!handle) return undefined;
     const result = await discoverMcpCatalog(server.config, {
-      listTools: (_params, callOptions) => handle.listTools(callOptions),
+      listTools: (params, callOptions) => handle.listTools(params, callOptions),
       getServerCapabilities: handle.client.getServerCapabilities,
       getServerVersion: handle.client.getServerVersion,
     } satisfies Pick<McpClientLike, "listTools" | "getServerCapabilities" | "getServerVersion"> as McpClientLike, { previousRevision: catalogs.get(serverKey)?.revision });
@@ -72,20 +92,45 @@ export function createMcpToolProvider(options: McpToolProviderOptions): McpToolP
     return result.catalog;
   }
 
+  /** Declared tools for a snapshot: direct when it fits, else activated tools plus search. */
+  function declaredTools(snapshot: NodeMcpSnapshot): AgentTool[] {
+    if (snapshot.direct) {
+      return [snapshot.configTool, ...snapshot.eligible.map(({ tool, handle }) => mcpToolFromCatalog({ ...tool, exposed: true }, handle))];
+    }
+    const activated = new Set(activatedTools.get(snapshot.key) ?? []);
+    const selected = snapshot.eligible.filter(({ tool }) => activated.has(tool.namespacedName));
+    return [
+      snapshot.configTool,
+      ...selected.map(({ tool, handle }) => mcpToolFromCatalog({ ...tool, exposed: true }, handle)),
+      snapshot.searchTool!,
+    ];
+  }
+
+  function searchToolFor(snapshot: NodeMcpSnapshot): AgentTool {
+    return createMcpToolSearch({
+      eligible: () => snapshot.eligible.map(({ tool }) => tool),
+      activate: (names) => {
+        // Replacement, not accumulation: the next request declares only this set.
+        activatedTools.set(snapshot.key, names);
+      },
+      budgetTokens: () => allowance,
+    });
+  }
+
   return {
     refresh: discover,
     async toolsFor(nodeId) {
       const projectContext = options.resolveProjectContext?.(nodeId);
       const snapshotKey = nodeSnapshotKey(nodeId, projectContext?.projectId);
       const snapshot = nodeSnapshots.get(snapshotKey);
-      if (snapshot) return [...snapshot];
+      if (snapshot) return declaredTools(snapshot);
       const servers = await options.resolveServers(nodeId);
       const scopedConfigTool = projectContext ? createMcpConfigTool({
         targetPath: `${projectContext.projectRoot}/.loom/mcp.json`,
         scope: "project",
         saveConfig: (input) => saveConfig(input, projectContext),
       }) : configTool;
-      const tools: AgentTool[] = [scopedConfigTool];
+      const eligible: NodeMcpSnapshot["eligible"] = [];
       for (const server of servers) {
         if (!server.config.enabled) continue;
         const serverKey = resolvedMcpServerKey(server);
@@ -98,20 +143,42 @@ export function createMcpToolProvider(options: McpToolProviderOptions): McpToolP
         if (!handle) continue;
         for (const catalogTool of catalog.tools) {
           if (!isMcpToolExposed(server, catalogTool.name)) continue;
-          tools.push(mcpToolFromCatalog({ ...catalogTool, exposed: true }, handle));
+          eligible.push({ tool: { ...catalogTool, exposed: true }, handle });
         }
       }
-      nodeSnapshots.set(snapshotKey, tools);
-      return [...tools];
+      const declarationTokens = eligible.reduce((sum, { tool }) => sum + estimateDeclarationTokens(tool), 0);
+      const direct = declarationTokens <= allowance;
+      const created: NodeMcpSnapshot = { key: snapshotKey, configTool: scopedConfigTool, eligible, direct };
+      if (!direct) created.searchTool = searchToolFor(created);
+      nodeSnapshots.set(snapshotKey, created);
+      return declaredTools(created);
     },
     prepare(nodeId) { return this.toolsFor(nodeId); },
     toolsForSync(nodeId) {
       const projectId = options.resolveProjectContext?.(nodeId)?.projectId;
-      return [...(nodeSnapshots.get(nodeSnapshotKey(nodeId, projectId)) ?? [])];
+      const snapshot = nodeSnapshots.get(nodeSnapshotKey(nodeId, projectId));
+      return snapshot ? declaredTools(snapshot) : [];
+    },
+    catalogCountsSync(nodeId) {
+      const projectId = options.resolveProjectContext?.(nodeId)?.projectId;
+      const snapshot = nodeSnapshots.get(nodeSnapshotKey(nodeId, projectId));
+      if (!snapshot) return { declared: 0, eligible: 0 };
+      if (snapshot.direct) return { declared: snapshot.eligible.length, eligible: snapshot.eligible.length };
+      const activated = new Set(activatedTools.get(snapshot.key) ?? []);
+      return {
+        declared: snapshot.eligible.filter(({ tool }) => activated.has(tool.namespacedName)).length,
+        eligible: snapshot.eligible.length,
+      };
     },
     invalidate(nodeId) {
-      for (const key of nodeSnapshots.keys()) if (key.endsWith(`:${nodeId}`)) nodeSnapshots.delete(key);
+      for (const key of nodeSnapshots.keys()) {
+        if (key.endsWith(`:${nodeId}`)) {
+          nodeSnapshots.delete(key);
+          activatedTools.delete(key);
+        }
+      }
       nodeSnapshots.delete(nodeId);
+      activatedTools.delete(nodeId);
     },
     markToolsChanged(serverKey) {
       staleCatalogs.add(serverKey);

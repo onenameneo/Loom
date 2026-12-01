@@ -2,23 +2,13 @@ import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { AgentTool as LoomAgentTool, ReadonlyAgentTool, ToolResult } from "../core/tool";
 import { normalizeToolError } from "../core/tool";
 
-const errorClassifications = new WeakMap<object, boolean>();
-
 export function toPiResult(result: ToolResult): AgentToolResult<unknown> {
-  const piResult: AgentToolResult<unknown> = {
+  return {
     content: result.content,
     details: result.details,
-    terminate: result.terminate,
+    ...(result.isError !== undefined ? { isError: result.isError } : {}),
+    ...(result.terminate !== undefined ? { terminate: result.terminate } : {}),
   };
-  if (result.isError !== undefined) errorClassifications.set(piResult, result.isError);
-  return piResult;
-}
-
-/** Reads and consumes the adapter-only error classification before pi serializes the result. */
-export function consumePiErrorClassification(result: AgentToolResult<unknown>): boolean | undefined {
-  const classification = errorClassifications.get(result);
-  errorClassifications.delete(result);
-  return classification;
 }
 
 export function adaptAgentToolToPi(tool: LoomAgentTool): AgentTool<any> {

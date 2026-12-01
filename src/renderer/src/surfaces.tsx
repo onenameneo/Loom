@@ -210,7 +210,7 @@ export function MonitorPanel({ ctx }: { ctx: SurfaceCtx }) {
   const titlebarContext = useMemo(
     () => ({
       title: activeTitle,
-      subtitle: activeCwd || t("monitor.waiting"),
+      subtitle: activeCwd,
     }),
     [activeCwd, activeTitle, t],
   );
@@ -273,9 +273,6 @@ export function MonitorPanel({ ctx }: { ctx: SurfaceCtx }) {
         sessions={ctx.externalAgentSessions ?? []}
         events={ctx.externalAgentEvents ?? {}}
         activeId={ctx.activeExternalAgentId ?? null}
-        onPickDir={ctx.pickExternalAgentDir ?? (async () => undefined)}
-        onStart={ctx.startExternalAgent ?? (async () => ({ ok: false, message: "外部 agent 不可用。" }))}
-        onStop={ctx.stopExternalAgent ?? (async () => undefined)}
         onListModels={ctx.listExternalAgentModels}
         onSetModel={ctx.setExternalAgentModel}
         onCancel={ctx.cancelExternalAgent ?? (async () => undefined)}

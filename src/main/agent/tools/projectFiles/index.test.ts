@@ -156,8 +156,8 @@ describe("project coding tools", () => {
 
   it("lists deterministically with entry types", async () => {
     const root = projectRoot();
-    const list = tool(root, "project_list_files");
-    const result = await list.execute({ toolCallId: "t1", args: { path: ".", maxEntries: 2 } });
+    const list = tool(root, "project_find_files");
+    const result = await list.execute({ toolCallId: "t1", args: { path: ".", limit: 2 } });
 
     expect(result.content[0]).toMatchObject({ type: "text", text: "dir .git\ndir node_modules" });
     expect(result.details).toMatchObject({ path: ".", truncation: { truncated: true, reason: "entries" } });
@@ -170,7 +170,7 @@ describe("project coding tools", () => {
     writeFileSync(join(outside, "secret.txt"), "secret", "utf-8");
     symlinkSync(join(outside, "secret.txt"), join(root, "src", "outside-link"));
     const read = tool(root, "read");
-    const list = tool(root, "project_list_files");
+    const list = tool(root, "project_find_files");
 
     await expect(read.execute({ toolCallId: "t1", args: { path: "../outside.txt" } })).rejects.toThrow("outside this Project");
     await expect(read.execute({ toolCallId: "t2", args: { path: "src/outside-link" } })).rejects.toThrow("outside this Project");

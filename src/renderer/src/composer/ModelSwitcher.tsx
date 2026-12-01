@@ -31,6 +31,7 @@ export function ModelSwitcher({
   preferOptionName = false,
   closeOnSelect,
   searchable,
+  onOpen,
   onRefresh,
   footerHint,
 }: {
@@ -49,6 +50,7 @@ export function ModelSwitcher({
   preferOptionName?: boolean;
   closeOnSelect?: boolean;
   searchable?: boolean;
+  onOpen?: () => void;
   onRefresh?: () => void;
   footerHint?: string;
 }) {
@@ -93,7 +95,7 @@ export function ModelSwitcher({
       : effectiveModel
     : defaultOption
       ? defaultOption.name || defaultOption.id
-      : options.length > 0
+      : options.length > 0 || onOpen
         ? (defaultLabel ?? t("composer.defaultModel"))
         : loading
           ? t("composer.loadingModels")
@@ -126,6 +128,7 @@ export function ModelSwitcher({
   }, [filteredOptions.length]);
 
   function openMenu() {
+    if (!open) onOpen?.();
     const selectedIndex = effectiveModel ? displayOptions.findIndex((item) => item.id === effectiveModel) : -1;
     setActive(selectedIndex >= 0 ? selectedIndex : 0);
     setOpen(true);

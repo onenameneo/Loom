@@ -33,10 +33,19 @@ export interface EngineHandle {
   reset(): void;
   /** 引擎当前的转写（供 ② 取发送后的增量消息）。 */
   readonly messages: AgentMessage[];
-  /** 用给定转写覆盖引擎消息（截断/编辑重发后同步）。 */
-  syncMessages(msgs: AgentMessage[]): void;
+  /**
+   * 用给定转写覆盖引擎消息（截断/编辑重发后同步）。
+   * `declaration` 描述本次请求可选的声明范围：调用方已装配的工具总数，不等同于实际发送的声明数。
+   */
+  syncMessages(msgs: AgentMessage[], declaration?: RequestDeclaration): void;
   /** 更新运行期 system prompt（例如当前会话选中的长期记忆提醒）。 */
   setSystemPrompt?(prompt: string): void;
+}
+
+/** 一次请求的声明范围摘要；用于区分“获准目录”与“实际声明”，不携带 schema。 */
+export interface RequestDeclaration {
+  /** Tools assembled for this node, before any budgeted deferral. */
+  eligibleToolCount: number;
 }
 
 export type TurnOperationKind = "send" | "regenerate" | "edit-resend";

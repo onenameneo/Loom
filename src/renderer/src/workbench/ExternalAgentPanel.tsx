@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { FolderOpen, Play } from "lucide-react";
 import {
   EXTERNAL_IMAGE_MIMES,
   EXTERNAL_MAX_IMAGES,
@@ -14,7 +13,6 @@ import type {
   ExternalModelOption,
 } from "../../../common/externalAgents";
 import { Composer, type ComposerImage } from "../composer/Composer";
-import { ModelSwitcher } from "../composer/ModelSwitcher";
 import { TodoProgressPanel } from "../composer/TodoProgressPanel";
 import { useI18n } from "../i18n/I18nProvider";
 import { Message, type MsgRole } from "../message/Message";
@@ -32,9 +30,6 @@ export interface ExternalAgentPanelProps {
   sessions: ExternalAgentSessionDto[];
   events: Record<string, ExternalAgentEvent[]>;
   activeId: string | null;
-  onPickDir: () => Promise<string | undefined>;
-  onStart: (tool: ExternalAgentTool, cwd: string, model?: string) => Promise<{ ok: boolean; message?: string }>;
-  onStop: (id: string) => Promise<unknown>;
   onListModels?: (
     tool: ExternalAgentTool,
     cwd?: string,
@@ -52,7 +47,6 @@ export interface ExternalAgentPanelProps {
   onAnswer: (id: string, requestId: string, answers: Record<string, string[]>) => Promise<unknown>;
 }
 
-const TOOL_LABEL: Record<ExternalAgentTool, string> = { claude: "Claude", codex: "Codex" };
 
 function decodedImageBytes(data: string): number {
   const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
@@ -61,16 +55,12 @@ function decodedImageBytes(data: string): number {
 
 export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
   const { t } = useI18n();
-  const [tool, setTool] = useState<ExternalAgentTool>("claude");
-  const [cwd, setCwd] = useState("");
-  const [model, setModel] = useState("");
   const [models, setModels] = useState<ExternalModelOption[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
-  const [modelsStaleHint, setModelsStaleHint] = useState<string | null>(null);
+  const [modelCatalogHint, setModelCatalogHint] = useState<string | null>(null);
   const [pendingModelBySession, setPendingModelBySession] = useState<Record<string, string>>({});
   const [nextTurnHintBySession, setNextTurnHintBySession] = useState<Record<string, boolean>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [resolved, setResolved] = useState<Record<string, boolean>>({});
   const [imageDrafts, setImageDrafts] = useState<Record<string, ComposerImage[]>>({});
@@ -129,8 +119,8 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
   const plan = newestFirst.find((event) => event.type === "plan");
   const contextUsage = newestFirst.find((event) => event.type === "context_usage")?.usage;
 
-  const modelTool = active?.tool ?? tool;
-  const modelCwd = active?.cwd ?? cwd;
+  const modelTool = active?.tool;
+  const modelCwd = active?.cwd;
   const loadModels = useCallback(
     (targetTool: ExternalAgentTool, targetCwd?: string, forceRefresh = false) => {
       if (!props.onListModels) return;
@@ -144,17 +134,16 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
           if (modelFetchSeqRef.current !== seq) return;
           if (result.ok) {
             setModels(result.models ?? []);
-            setModelsStaleHint(
+            setModelCatalogHint(
               result.snapshot?.status === "stale" ? t("composer.modelListStaleHint") : null,
             );
           } else {
-            setModelsStaleHint(null);
-            setMessage(result.message ?? t("composer.noModels"));
+            setModelCatalogHint(result.message ?? t("composer.noModels"));
           }
         })
         .catch((error) => {
           if (modelFetchSeqRef.current !== seq) return;
-          setMessage(String((error as Error)?.message ?? error) || t("composer.noModels"));
+          setModelCatalogHint(String((error as Error)?.message ?? error) || t("composer.noModels"));
         })
         .finally(() => {
           if (modelFetchSeqRef.current === seq) setModelsLoading(false);
@@ -164,14 +153,17 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
   );
 
   useEffect(() => {
-    loadModels(modelTool, modelCwd || undefined, false);
+    setModels([]);
+    setModelsLoading(false);
+    setModelCatalogHint(null);
+    setMessage(null);
     return () => {
       modelFetchSeqRef.current += 1;
     };
-  }, [loadModels, modelCwd, modelTool]);
+  }, [active?.id, modelCwd, modelTool]);
 
   const refreshModels = useCallback(() => {
-    loadModels(modelTool, modelCwd || undefined, true);
+    if (modelTool) loadModels(modelTool, modelCwd, true);
   }, [loadModels, modelCwd, modelTool]);
 
   async function switchActiveModel(session: ExternalAgentSessionDto, next: string) {
@@ -197,28 +189,6 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
     }
   }
 
-  async function pick() {
-    const path = await props.onPickDir();
-    if (path) setCwd(path);
-  }
-
-  async function start() {
-    if (!cwd) {
-      setMessage("请先选择项目目录。");
-      return;
-    }
-    setBusy(true);
-    setMessage(null);
-    try {
-      const result = await props.onStart(tool, cwd, model || undefined);
-      if (!result.ok) setMessage(result.message ?? "启动失败。");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-
-
   async function permission(optionId: string | null) {
     if (!active || !pendingPermission || pendingPermission.type !== "permission") return;
     setResolved((prev) => ({ ...prev, [pendingPermission.requestId]: true }));
@@ -233,45 +203,10 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
 
   return (
     <section className="flex min-h-0 flex-1 flex-col">
-      {!active && (
-        <div className="mb-loom-4 flex flex-wrap items-center gap-loom-2">
-          {(["claude", "codex"] as ExternalAgentTool[]).map((candidate) => (
-            <button
-              key={candidate}
-              type="button"
-              className={buttonClassName(tool === candidate ? "primary" : "default")}
-              onClick={() => {
-                setTool(candidate);
-                setModel("");
-              }}
-            >
-              {TOOL_LABEL[candidate]}
-            </button>
-          ))}
-          <button type="button" className={buttonClassName("default")} onClick={() => void pick()}>
-            <FolderOpen size={14} /> 目录
-          </button>
-          <ModelSwitcher
-            model={model || undefined}
-            options={models}
-            onSelect={setModel}
-            loading={modelsLoading}
-            preferOptionName
-            onRefresh={props.onListModels ? refreshModels : undefined}
-            footerHint={modelsStaleHint ?? undefined}
-            disabled={busy}
-          />
-          <button type="button" className={buttonClassName("primary")} disabled={busy} onClick={() => void start()}>
-            <Play size={14} /> 启动
-          </button>
-        </div>
-      )}
-
-      {!active && cwd && <div className="mb-loom-2 truncate text-[11.5px] text-loom-muted">{cwd}</div>}
       {message && <div className="mb-loom-2 text-[11.5px] text-loom-err">{message}</div>}
 
       {!active ? (
-        <div className="activity-empty large">从左侧选择一个会话，或使用上方启动新会话。</div>
+        <div className="activity-empty large">{t("monitor.sessionHint")}</div>
       ) : (
         <ExternalAgentChat
           events={activeEvents}
@@ -322,18 +257,19 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
               onImagesSelected={active.capabilities.images ? (files) => void selectImages(active.id, files) : undefined}
               allowImages={active.capabilities.images}
               busy={active.status === "thinking" || active.status === "starting"}
-              showModelSwitcher={active.capabilities.modelSwitch !== "none"}
+              showModelSwitcher={Boolean(props.onListModels) && active.capabilities.modelSwitch !== "none"}
               model={active.model}
               pendingModel={pendingModelBySession[active.id]}
               modelPending={Boolean(pendingModelBySession[active.id])}
               modelsLoading={modelsLoading}
               modelSwitcherDisabled={active.status === "starting" || Boolean(pendingModelBySession[active.id])}
               externalModelOptions={models}
+              onOpenModels={() => loadModels(active.tool, active.cwd)}
               onRefreshModels={props.onListModels ? refreshModels : undefined}
               modelFooterHint={
                 [
                   active.capabilities.modelSwitch === "next_turn" ? t("composer.modelNextTurnHint") : null,
-                  modelsStaleHint,
+                  modelCatalogHint,
                 ]
                   .filter(Boolean)
                   .join(" · ") || undefined

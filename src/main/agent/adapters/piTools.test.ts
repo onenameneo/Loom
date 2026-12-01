@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Type } from "typebox";
 import type { ReadonlyAgentTool } from "../core/tool";
 import { textResult } from "../core/tool";
-import { adaptReadonlyToolToPi, consumePiErrorClassification } from "./piTools";
+import { adaptReadonlyToolToPi } from "./piTools";
 
 describe("adaptReadonlyToolToPi", () => {
   it("maps neutral tools to pi AgentTool shape", async () => {
@@ -42,8 +42,7 @@ describe("adaptReadonlyToolToPi", () => {
 
     const piTool = adaptReadonlyToolToPi(tool);
     const result = await piTool.execute("tc-1", {});
-    expect(result).toMatchObject({ content: [{ type: "text", text: "bad" }], details: { reason: "bad" } });
-    expect(consumePiErrorClassification(result)).toBe(true);
+    expect(result).toMatchObject({ content: [{ type: "text", text: "bad" }], details: { reason: "bad" }, isError: true });
     expect(result.details).toEqual({ reason: "bad" });
   });
 
@@ -62,6 +61,6 @@ describe("adaptReadonlyToolToPi", () => {
     const result = await adaptReadonlyToolToPi(tool).execute("tc-1", {});
     expect(result.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("executor failed") });
     expect(result.details).toMatchObject({ kind: "execution", processState: "failed" });
-    expect(consumePiErrorClassification(result)).toBe(true);
+    expect(result.isError).toBe(true);
   });
 });

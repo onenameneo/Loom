@@ -515,7 +515,7 @@ export default function App() {
     pickExternalAgentDir,
     startExternalAgent,
     stopExternalAgent,
-    listExternalAgentModels,
+    listExternalAgentModels: typeof window.api?.externalAgent?.models === "function" ? listExternalAgentModels : undefined,
     setExternalAgentModel,
     cancelExternalAgent,
     promptExternalAgent,

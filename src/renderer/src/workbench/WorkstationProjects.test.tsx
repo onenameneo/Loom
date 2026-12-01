@@ -29,6 +29,20 @@ afterEach(() => {
 });
 
 describe("WorkstationProjects history", () => {
+  it("adds a local folder even when there is no agent history", async () => {
+    const addExternalProjects = vi.fn(async () => ({ ok: true }));
+    const ctx = {
+      discoverExternalProjects: vi.fn(async () => ({ ok: true, candidates: [] })),
+      pickExternalAgentDir: vi.fn(async () => cwd),
+      addExternalProjects,
+    } as unknown as SurfaceCtx;
+    render(<WorkstationProjects ctx={ctx} onOpen={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "添加项目" }));
+    fireEvent.click(await screen.findByRole("button", { name: "选择本地目录…" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(addExternalProjects).toHaveBeenCalledWith([cwd]);
+  });
+
   it("animates the disclosure without exposing collapsed sessions to keyboard navigation", () => {
     const loadExternalHistory = vi.fn();
     const ctx = {

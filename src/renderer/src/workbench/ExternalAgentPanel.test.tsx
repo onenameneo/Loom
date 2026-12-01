@@ -28,9 +28,6 @@ function Harness({ onPrompt = vi.fn(async () => ({ ok: true })), events = {} }: 
     sessions: [session("a"), session("b")],
     events,
     activeId,
-    onPickDir: vi.fn(async () => undefined),
-    onStart: vi.fn(async () => ({ ok: true })),
-    onStop: vi.fn(async () => {}),
     onCancel: vi.fn(async () => {}),
     onPrompt,
     onPermission: vi.fn(async () => {}),
@@ -88,32 +85,13 @@ it("shows the active session’s plan and last reported context beside the compo
 });
 
 describe("ExternalAgentPanel model selection", () => {
-  it("chooses a native model before starting a session", async () => {
-    const onListModels = vi.fn(async () => ({
-      ok: true,
-      models: [
-        { id: "claude-sonnet-4-5", name: "Sonnet" },
-        { id: "claude-opus-5", name: "Opus" },
-      ],
-    }));
-    const onStart = vi.fn(async () => ({ ok: true }));
-    const props = {
-      sessions: [], events: {}, activeId: null,
-      onPickDir: vi.fn(async () => "/tmp/project"),
-      onStart, onStop: vi.fn(async () => {}), onCancel: vi.fn(async () => {}),
-      onPrompt: vi.fn(async () => ({ ok: true })),
-      onPermission: vi.fn(async () => {}), onAnswer: vi.fn(async () => {}),
-      onListModels,
-    } as ExternalAgentPanelProps;
-    render(<ExternalAgentPanel {...props} />);
-
-    await waitFor(() => expect(onListModels).toHaveBeenCalledWith("claude", undefined));
-    fireEvent.click(screen.getByRole("button", { name: /目录/ }));
-    await waitFor(() => expect(onListModels).toHaveBeenCalledWith("claude", "/tmp/project"));
-    fireEvent.click(screen.getByRole("button", { name: "默认模型" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: /Sonnet/ }));
-    fireEvent.click(screen.getByRole("button", { name: /启动/ }));
-    expect(onStart).toHaveBeenCalledWith("claude", "/tmp/project", "claude-sonnet-4-5");
+  it("shows project navigation without probing models on the empty workstation", () => {
+    const onListModels = vi.fn();
+    render(<ExternalAgentPanel sessions={[]} events={{}} activeId={null} onListModels={onListModels}
+      onCancel={vi.fn()} onPrompt={vi.fn()} onPermission={vi.fn()} onAnswer={vi.fn()} />);
+    expect(screen.getByText("从左侧选择会话，或在项目菜单中创建会话。")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(onListModels).not.toHaveBeenCalled();
   });
 
   it("refreshes models on demand and keeps cached models when refresh degrades to stale", async () => {
@@ -146,12 +124,9 @@ describe("ExternalAgentPanel model selection", () => {
     });
     render(
       <ExternalAgentPanel
-        sessions={[]}
+        sessions={[session("a")]}
         events={{}}
-        activeId={null}
-        onPickDir={vi.fn(async () => undefined)}
-        onStart={vi.fn(async () => ({ ok: true }))}
-        onStop={vi.fn(async () => {})}
+        activeId="a"
         onCancel={vi.fn(async () => {})}
         onPrompt={vi.fn(async () => ({ ok: true }))}
         onPermission={vi.fn(async () => {})}
@@ -162,9 +137,10 @@ describe("ExternalAgentPanel model selection", () => {
 
     await waitFor(() => expect(screen.getByRole("button", { name: "默认模型" })).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "默认模型" }));
+    await screen.findByRole("menuitem", { name: /Sonnet/ });
     fireEvent.click(screen.getByRole("button", { name: "刷新模型列表" }));
 
-    await waitFor(() => expect(onListModels).toHaveBeenCalledWith("claude", undefined, { forceRefresh: true }));
+    await waitFor(() => expect(onListModels).toHaveBeenCalledWith("claude", "/tmp", { forceRefresh: true }));
     expect(screen.getByRole("menuitem", { name: /Sonnet/ })).toBeTruthy();
     expect(screen.getByText("模型列表刷新失败，当前显示缓存列表")).toBeTruthy();
   });
@@ -183,18 +159,16 @@ describe("ExternalAgentPanel active model", () => {
     const props = {
       sessions: [{ ...session("a"), model: "claude-sonnet-4-5" }],
       events: {}, activeId: "a",
-      onPickDir: vi.fn(async () => undefined),
-      onStart: vi.fn(async () => ({ ok: true })),
-      onStop: vi.fn(async () => {}), onCancel: vi.fn(async () => {}),
+      onCancel: vi.fn(async () => {}),
       onPrompt: vi.fn(async () => ({ ok: true })),
       onPermission: vi.fn(async () => {}), onAnswer: vi.fn(async () => {}),
       onListModels, onSetModel,
     } as ExternalAgentPanelProps;
     render(<ExternalAgentPanel {...props} />);
 
-    await waitFor(() => expect(onListModels).toHaveBeenCalledWith("claude", "/tmp"));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Sonnet" })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Sonnet" }));
+    expect(onListModels).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "claude-sonnet-4-5" }));
+    await screen.findByRole("menuitem", { name: /Opus/ });
     fireEvent.click(screen.getByRole("menuitem", { name: /Opus/ }));
     expect(onSetModel).toHaveBeenCalledWith("a", "claude-opus-5");
     expect(screen.queryByRole("menu")).toBeNull();
@@ -215,9 +189,6 @@ describe("ExternalAgentPanel active model", () => {
         sessions={[{ ...session("a"), model: "claude-sonnet-4-5" }]}
         events={{}}
         activeId="a"
-        onPickDir={vi.fn(async () => undefined)}
-        onStart={vi.fn(async () => ({ ok: true }))}
-        onStop={vi.fn(async () => {})}
         onCancel={vi.fn(async () => {})}
         onPrompt={vi.fn(async () => ({ ok: true }))}
         onPermission={vi.fn(async () => {})}
@@ -227,8 +198,8 @@ describe("ExternalAgentPanel active model", () => {
       />,
     );
 
-    await waitFor(() => expect(screen.getByRole("button", { name: "Sonnet" })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Sonnet" }));
+    fireEvent.click(screen.getByRole("button", { name: "claude-sonnet-4-5" }));
+    await screen.findByRole("menuitem", { name: /Opus/ });
     fireEvent.click(screen.getByRole("menuitem", { name: /Opus/ }));
 
     const pendingBtn = screen.getByRole("button", { name: "Opus" }) as HTMLButtonElement;
@@ -267,9 +238,6 @@ describe("ExternalAgentPanel active model", () => {
         sessions={[noneSession, nextTurnSession]}
         events={{}}
         activeId="none"
-        onPickDir={vi.fn(async () => undefined)}
-        onStart={vi.fn(async () => ({ ok: true }))}
-        onStop={vi.fn(async () => {})}
         onCancel={vi.fn(async () => {})}
         onPrompt={vi.fn(async () => ({ ok: true }))}
         onPermission={vi.fn(async () => {})}
@@ -287,9 +255,6 @@ describe("ExternalAgentPanel active model", () => {
         sessions={[noneSession, nextTurnSession]}
         events={{}}
         activeId="codex-1"
-        onPickDir={vi.fn(async () => undefined)}
-        onStart={vi.fn(async () => ({ ok: true }))}
-        onStop={vi.fn(async () => {})}
         onCancel={vi.fn(async () => {})}
         onPrompt={vi.fn(async () => ({ ok: true }))}
         onPermission={vi.fn(async () => {})}
@@ -299,8 +264,8 @@ describe("ExternalAgentPanel active model", () => {
       />,
     );
 
-    await waitFor(() => expect(screen.getByRole("button", { name: "GPT-5.4" })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "GPT-5.4" }));
+    fireEvent.click(screen.getByRole("button", { name: "gpt-5.4" }));
+    await screen.findByRole("menuitem", { name: /Mini/ });
     expect(screen.getByText("模型切换将在下一轮对话生效")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("menuitem", { name: /GPT-5\.4 Mini/ }));

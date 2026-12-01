@@ -46,5 +46,8 @@ describe("runtime model construction", () => {
       baseUrl: "http://localhost:11434/v1",
     });
     expect(auth?.auth.apiKey).toBe("local-key");
+
+    const builtinOpenAi = models.getModels("openai");
+    expect(builtinOpenAi.length).toBeGreaterThan(0);
   });
 });

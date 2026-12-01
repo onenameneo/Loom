@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Workbench } from "./Workbench";
 
@@ -98,79 +98,6 @@ describe("Workbench", () => {
     };
   }
 
-  async function openTurn(operation = "send") {
-    fireEvent.click(await screen.findByRole("button", { name: new RegExp(operation) }));
-  }
-
-  it("summarizes model duration and usage before a trace row is expanded", async () => {
-    (window as any).api = {
-      canvas: {
-        trace: vi.fn(async () => ({
-          nodeId: "node-1", revision: 1,
-          records: [spanRecord([
-            turnSpan(),
-            llmSpan({ model: { provider: "openai", id: "gpt-5" }, systemPrompt: { text: "long prompt", truncated: true }, usage: { inputTokens: 30, outputTokens: 12, totalTokens: 42 } }),
-          ])],
-        })),
-        onTrace: vi.fn(() => () => {}),
-      },
-    };
-    localStorage.setItem("loom:workbench:tabs", '["trace"]');
-    render(<Workbench nodeId="node-1" />);
-
-    const summary = await screen.findByRole("button", { name: /openai\/gpt-5/ });
-    expect(summary.textContent).toContain("openai/gpt-5 · 1.5s · in 30 · out 12 · cache 0 · total 42 · estimated tokens");
-    await openTurn();
-    fireEvent.click(screen.getByRole("button", { name: /System prompt/ }));
-    expect(screen.getByText((_, element) => element?.tagName === "PRE" && element.textContent === "long prompt\n[TRUNCATED]")).toBeTruthy();
-  });
-
-  it("shows response usage fields directly with common provider aliases", async () => {
-    (window as any).api = {
-      canvas: {
-        trace: vi.fn(async () => ({
-          nodeId: "node-1", revision: 1,
-          records: [spanRecord([
-            turnSpan(),
-            llmSpan({ usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120, cachedTokens: 80, reasoningTokens: 5 } }),
-          ])],
-        })),
-        onTrace: vi.fn(() => () => {}),
-      },
-    };
-    localStorage.setItem("loom:workbench:tabs", '["trace"]');
-    render(<Workbench nodeId="node-1" />);
-
-    await openTurn();
-    fireEvent.click(await screen.findByRole("button", { name: /Response usage/ }));
-    expect(screen.getByText("100 tokens")).toBeTruthy();
-    expect(screen.getByText("20 tokens")).toBeTruthy();
-    expect(screen.getByText("120 tokens")).toBeTruthy();
-    expect(screen.getByText("80 tokens")).toBeTruthy();
-    expect(screen.getByText("5 tokens")).toBeTruthy();
-  });
-
-  it("renders summarized request messages from the trace preview payload", async () => {
-    (window as any).api = {
-      canvas: {
-        trace: vi.fn(async () => ({
-          nodeId: "node-1", revision: 1,
-          records: [spanRecord([
-            turnSpan(),
-            llmSpan({ messages: [{ role: "user", text: "checkpoint summary preview", contentParts: ["text"] }] }),
-          ])],
-        })),
-        onTrace: vi.fn(() => () => {}),
-      },
-    };
-    localStorage.setItem("loom:workbench:tabs", '["trace"]');
-    render(<Workbench nodeId="node-1" />);
-
-    await openTurn();
-    fireEvent.click(await screen.findByRole("button", { name: /Conversation/ }));
-    expect(await screen.findByText((_, element) => element?.tagName === "PRE" && element.textContent === "checkpoint summary preview")).toBeTruthy();
-  });
-
   it("opens Trace from the empty horizontal chooser and returns to it after close", () => {
     render(<Workbench nodeId={null} />);
 
@@ -242,297 +169,6 @@ describe("Workbench", () => {
     overlay.remove();
   });
 
-  it("keeps a new live update non-disruptive while the reader is in history", async () => {
-    let emitTrace: ((event: unknown) => void) | undefined;
-    (window as any).api = {
-      canvas: {
-        trace: vi.fn(async () => ({ nodeId: "node-1", revision: 1, records: [] })),
-        onTrace: vi.fn((listener) => { emitTrace = listener; return () => {}; }),
-      },
-    };
-    localStorage.setItem("loom:workbench:tabs", '["trace"]');
-    render(<Workbench nodeId="node-1" />);
-    await act(async () => {});
-    const inspector = screen.getByRole("tabpanel", { name: "Trace" });
-    Object.defineProperty(inspector, "scrollTop", { configurable: true, value: 80 });
-    fireEvent.scroll(inspector);
-
-    emitTrace?.({
-      type: "turn_start",
-      nodeId: "node-1",
-      turnId: "live-turn-1",
-      operation: "live-send",
-      revision: 2,
-      startedAt: 3_000,
-      span: { spanId: "live-root", kind: "turn", name: "live-send", startedAt: 3_000, status: "pending", attributes: {} },
-    });
-    expect(await screen.findByRole("button", { name: "有新的 Trace 活动" })).toBeTruthy();
-    expect(screen.getByText("live-send")).toBeTruthy();
-    expect(screen.getByText("live-turn-1")).toBeTruthy();
-  });
-
-  it("allows an LLM response body to be collapsed", async () => {
-    (window as any).api = {
-      canvas: {
-        trace: vi.fn(async () => ({
-          nodeId: "node-1", revision: 1,
-          records: [spanRecord([turnSpan(), llmSpan({ messages: [{ role: "assistant", content: "long response" }] })])],
-        })),
-        onTrace: vi.fn(() => () => {}),
-      },
-    };
-    localStorage.setItem("loom:workbench:tabs", '["trace"]');
-    render(<Workbench nodeId="node-1" />);
-
-    await openTurn();
-    const conversation = await screen.findByRole("button", { name: /Conversation/ });
-
-    expect(conversation.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(conversation);
-    expect(conversation.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(conversation);
-    expect(conversation.getAttribute("aria-expanded")).toBe("false");
-  });
-
-  it("renders a completed LLM response from end attributes in its own copyable reading disclosure", async () => {
-    (window as any).api = {
-      canvas: {
-        trace: vi.fn(async () => ({
-          nodeId: "node-1", revision: 1,
-          records: [spanRecord([turnSpan(), llmSpan({
-            messages: [{ role: "user", text: "request only" }],
-            response: { text: "completed assistant answer", truncated: false },
-          })])],
-        })),
-        onTrace: vi.fn(() => () => {}),
-      },
-    };
-    localStorage.setItem("loom:workbench:tabs", '["trace"]');
-    render(<Workbench nodeId="node-1" />);
-
-    await openTurn();
-    const response = screen.getByRole("button", { name: /Response/ });
-    expect(response.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(response);
-    expect(screen.getByText((_, element) => element?.tagName === "PRE" && element.textContent === "completed assistant answer")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "复制响应" })).toBeTruthy();
-    expect(screen.queryByText("completed assistant answer")?.closest(".trace-message")).toBeNull();
-  });
-
-  it("stages an opening disclosure across two frames before its 200ms entry transition", async () => {
-    const frames: FrameRequestCallback[] = [];
-    vi.stubGlobal("requestAnimationFrame", vi.fn((callback: FrameRequestCallback) => {
-      frames.push(callback);
-      return frames.length;
-    }));
-    vi.stubGlobal("cancelAnimationFrame", vi.fn());
-    (window as any).api = {
-      canvas: {
-        trace: vi.fn(async () => ({ nodeId: "node-1", revision: 1, records: [spanRecord([turnSpan(), llmSpan({ systemPrompt: "private instructions" })]) ] })),
-        onTrace: vi.fn(() => () => {}),
-      },
-    };
-    localStorage.setItem("loom:workbench:tabs", '["trace"]');
-    render(<Workbench nodeId="node-1" />);
-
-    await openTurn();
-    frames.splice(0);
-    const prompt = screen.getByRole("button", { name: /System prompt/ });
-    const disclosure = prompt.closest(".trace-disclosure")!;
-    fireEvent.click(prompt);
-    expect(disclosure.getAttribute("data-phase")).toBe("opening");
-    expect(document.getElementById(prompt.getAttribute("aria-controls")!)?.hasAttribute("inert")).toBe(false);
-    expect(frames).toHaveLength(1);
-    act(() => frames.shift()?.(0));
-    expect(disclosure.getAttribute("data-phase")).toBe("opening");
-    expect(frames).toHaveLength(1);
-    act(() => frames.shift()?.(16));
-    expect(disclosure.getAttribute("data-phase")).toBe("open");
-  });
-
-  it("keeps nested trace diagnostics collapsed and removes them from focus after close", async () => {
-    vi.useFakeTimers();
-    try {
-      (window as any).api = {
-        canvas: {
-          trace: vi.fn(async () => ({ nodeId: "node-1", revision: 1, records: [spanRecord([
-            turnSpan(), llmSpan({ systemPrompt: "private instructions" }),
-          ])] })),
-          onTrace: vi.fn(() => () => {}),
-        },
-      };
-      localStorage.setItem("loom:workbench:tabs", '["trace"]');
-      render(<Workbench nodeId="node-1" />);
-      await act(async () => {});
-      fireEvent.click(screen.getByText("send"));
-      const prompt = screen.getByRole("button", { name: /System prompt/ });
-      const promptBody = () => document.getElementById(prompt.getAttribute("aria-controls")!)!;
-      expect(prompt.getAttribute("aria-expanded")).toBe("false");
-      expect(screen.getByText("已注入")).toBeTruthy();
-      fireEvent.click(prompt);
-      expect(prompt.getAttribute("aria-expanded")).toBe("true");
-      fireEvent.click(prompt);
-      expect(prompt.getAttribute("aria-expanded")).toBe("false");
-      expect(promptBody().hasAttribute("inert")).toBe(true);
-      act(() => vi.advanceTimersByTime(220));
-      expect(promptBody().hasAttribute("hidden")).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("gives duplicate LLM disclosure labels unique body ids", async () => {
-    (window as any).api = {
-      canvas: {
-        trace: vi.fn(async () => ({ nodeId: "node-1", revision: 1, records: [spanRecord([
-          turnSpan(),
-          llmSpan({ systemPrompt: "first instructions" }, "llm-first"),
-          llmSpan({ systemPrompt: "second instructions" }, "llm-second"),
-        ])] })),
-        onTrace: vi.fn(() => () => {}),
-      },
-    };
-    localStorage.setItem("loom:workbench:tabs", '["trace"]');
-    render(<Workbench nodeId="node-1" />);
-
-    await openTurn();
-    const prompts = await screen.findAllByRole("button", { name: /System prompt/ });
-    const bodyIds = prompts.map((prompt) => prompt.getAttribute("aria-controls"));
-    expect(new Set(bodyIds).size).toBe(2);
-    bodyIds.forEach((bodyId) => expect(document.getElementById(bodyId!)).toBeTruthy());
-  });
-
-  it("namespaces disclosure body ids by trace record and span", async () => {
-    (window as any).api = {
-      canvas: {
-        trace: vi.fn(async () => ({ nodeId: "node-1", revision: 1, records: [
-          spanRecord([turnSpan(), llmSpan({ systemPrompt: "first instructions" }, "shared-llm")]),
-          spanRecord([turnSpan(), llmSpan({ systemPrompt: "second instructions" }, "shared-llm")], { turnId: "turn-2" }),
-        ] })),
-        onTrace: vi.fn(() => () => {}),
-      },
-    };
-    localStorage.setItem("loom:workbench:tabs", '["trace"]');
-    render(<Workbench nodeId="node-1" />);
-
-    const turnSummaries = await screen.findAllByRole("button", { name: /send/ });
-    turnSummaries.forEach((summary) => fireEvent.click(summary));
-    const prompts = await screen.findAllByRole("button", { name: /System prompt/ });
-    const bodyIds = prompts.map((prompt) => prompt.getAttribute("aria-controls"));
-    expect(new Set(bodyIds).size).toBe(2);
-    expect(bodyIds.every((bodyId) => document.getElementById(bodyId!) !== null)).toBe(true);
-  });
-
-  it("keeps turns in a stable controlled disclosure lifecycle", async () => {
-    vi.useFakeTimers();
-    try {
-    (window as any).api = {
-      canvas: {
-        trace: vi.fn(async () => ({ nodeId: "node-1", revision: 1, records: [spanRecord([turnSpan(), llmSpan()])] })),
-        onTrace: vi.fn(() => () => {}),
-      },
-    };
-    localStorage.setItem("loom:workbench:tabs", '["trace"]');
-    render(<Workbench nodeId="node-1" />);
-    await act(async () => {});
-
-    const summary = screen.getByText("send").closest("button")!;
-    const record = summary.closest(".trace-record")!;
-    const body = document.getElementById(summary.getAttribute("aria-controls")!)!;
-    expect(record.tagName).toBe("SECTION");
-    expect(summary.getAttribute("aria-expanded")).toBe("false");
-    expect(body.hasAttribute("hidden")).toBe(true);
-    expect(body.hasAttribute("inert")).toBe(true);
-    fireEvent.click(summary);
-    expect(record.getAttribute("data-phase")).toBe("opening");
-    expect(summary.getAttribute("aria-expanded")).toBe("true");
-    expect(body.hasAttribute("hidden")).toBe(false);
-    const conversation = screen.getByRole("button", { name: /Conversation/ });
-    conversation.focus();
-    expect(document.activeElement).toBe(conversation);
-    fireEvent.click(summary);
-    expect(document.activeElement).toBe(summary);
-    expect(record.getAttribute("data-phase")).toBe("closing");
-    expect(body.hasAttribute("inert")).toBe(true);
-    act(() => vi.advanceTimersByTime(220));
-    expect(record.getAttribute("data-phase")).toBe("closed");
-    expect(body.hasAttribute("hidden")).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("renders trace timeline events and reading messages", async () => {
-    (window as any).api = {
-      canvas: {
-        trace: vi.fn(async () => ({ nodeId: "node-1", revision: 1, records: [spanRecord([
-          turnSpan(),
-          llmSpan({ messages: [{ role: "user", text: "checkpoint summary preview", contentParts: ["text"] }] }, "llm-reading"),
-          { spanId: "tool-reading", parentSpanId: "turn", kind: "tool", name: "now", startedAt: 1_100, endedAt: 1_200, status: "ok", attributes: {} },
-        ])] })),
-        onTrace: vi.fn(() => () => {}),
-      },
-    };
-    localStorage.setItem("loom:workbench:tabs", '["trace"]');
-    render(<Workbench nodeId="node-1" />);
-
-    await openTurn();
-    expect((await screen.findByRole("heading", { name: "LLM Call" })).closest("section")?.classList.contains("trace-timeline-event")).toBe(true);
-    expect(screen.getByText("Tool now").closest("section")?.classList.contains("trace-timeline-event")).toBe(true);
-    expect(screen.getByText("checkpoint summary preview").closest("article")?.classList.contains("trace-message--reading")).toBe(true);
-  });
-
-  it("closes nested trace disclosures immediately when reduced motion is preferred", async () => {
-    Object.defineProperty(window, "matchMedia", {
-      configurable: true,
-      value: vi.fn(() => ({ matches: true })),
-    });
-    (window as any).api = {
-      canvas: {
-        trace: vi.fn(async () => ({ nodeId: "node-1", revision: 1, records: [spanRecord([
-          turnSpan(), llmSpan({ systemPrompt: "private instructions" }),
-        ])] })),
-        onTrace: vi.fn(() => () => {}),
-      },
-    };
-    localStorage.setItem("loom:workbench:tabs", '["trace"]');
-    render(<Workbench nodeId="node-1" />);
-
-    await openTurn();
-    const prompt = await screen.findByRole("button", { name: /System prompt/ });
-    const body = () => document.getElementById(prompt.getAttribute("aria-controls")!)!;
-    fireEvent.click(prompt);
-    fireEvent.click(prompt);
-    expect(body().hasAttribute("hidden")).toBe(true);
-  });
-
-  it("renders the span tree in order and labels tool calls", async () => {
-    (window as any).api = {
-      canvas: {
-        trace: vi.fn(async () => ({
-          nodeId: "node-1", revision: 1,
-          records: [spanRecord([
-            turnSpan(),
-            llmSpan({}, "llm1"),
-            { spanId: "tool1", parentSpanId: "llm1", kind: "tool", name: "now", startedAt: 1_100, endedAt: 1_200, status: "ok", attributes: { id: "call-now", arguments: {}, result: [{ type: "text", text: "2026-07-29" }] } },
-            llmSpan({}, "llm2"),
-          ])],
-        })),
-        onTrace: vi.fn(() => () => {}),
-      },
-    };
-    localStorage.setItem("loom:workbench:tabs", '["trace"]');
-    render(<Workbench nodeId="node-1" />);
-
-    await openTurn();
-    const headings = await screen.findAllByRole("heading", { level: 3 });
-    expect(headings.map((heading) => heading.textContent)).toEqual(["LLM Call", "Tool now", "LLM Call"]);
-    expect(screen.getByText("call-now")).toBeTruthy();
-    const toolEvent = screen.getByRole("heading", { name: "Tool now" }).closest("section")!;
-    expect(toolEvent.querySelector(".trace-tool")).toBeNull();
-    expect(Array.from(toolEvent.children).some((child) => child.classList.contains("trace-disclosure"))).toBe(true);
-  });
-
   it("formats the usage summary with compact token units", async () => {
     (window as any).api = {
       canvas: {
@@ -559,48 +195,101 @@ describe("Workbench", () => {
     localStorage.setItem("loom:workbench:tabs", '["trace"]');
     render(<Workbench nodeId="node-1" />);
 
+    const metrics = await screen.findByRole("button", { name: "节点累计统计" });
+    expect(window.api.canvas.metrics).not.toHaveBeenCalled();
+    fireEvent.click(metrics);
     expect(await screen.findByText("353.16K")).toBeTruthy();
     expect(screen.getByText("36.18K")).toBeTruthy();
     expect(screen.getByText("5.04K")).toBeTruthy();
     expect(screen.getByText("118.1s")).toBeTruthy();
-    expect(screen.getByText("1.1")).toBeTruthy();
+    expect(screen.getByText("1.1s")).toBeTruthy();
   });
 
-  it("renders compaction span with bounded diagnostics", async () => {
-    (window as any).api = {
-      canvas: {
-        trace: vi.fn(async () => ({
-          nodeId: "node-1", revision: 1,
-          records: [spanRecord([
-            turnSpan(),
-            llmSpan({ model: { provider: "openai", id: "gpt-5" } }),
-            {
-              spanId: "cp", parentSpanId: "turn", kind: "compaction", name: "compact:threshold", startedAt: 1_300, endedAt: 1_400, status: "ok",
-              attributes: {
-                state: "succeeded", trigger: "threshold", kind: "retain-tail", compactThroughSeq: 4, retainedFromSeq: 5, retainedTokenCount: 100,
-                checkpointId: "cp-1", coverage: { fromSeq: 0, toSeq: 4 }, retainedTail: { fromSeq: 5, toSeq: 7 },
-                diagnostics: { before: { tokens: 1200, exact: false }, after: { tokens: 320, exact: true } },
-                summaryUsage: { totalTokens: 90, exact: false },
-              },
-            },
-          ])],
-        })),
-        onTrace: vi.fn(() => () => {}),
-      },
-    };
-    localStorage.setItem("loom:workbench:tabs", '["trace"]');
-    render(<Workbench nodeId="node-1" />);
 
-    await openTurn();
-    expect(await screen.findByText("Compaction succeeded")).toBeTruthy();
-    expect(screen.getByText(/threshold · retain-tail/)).toBeTruthy();
-    expect(screen.getByText("coverage 0..4")).toBeTruthy();
-    expect(screen.getByText("estimated before: 1.20K tokens")).toBeTruthy();
-    expect(screen.getByText("exact after: 320 tokens")).toBeTruthy();
-    expect(screen.getByText("estimated summary: 90 tokens")).toBeTruthy();
-    expect((await screen.findAllByRole("heading", { level: 3 })).map((heading) => heading.textContent)).toEqual([
-      "LLM Call",
-      "Compaction succeeded",
-    ]);
+  const brokenTool = {
+    spanId: "read-1", parentSpanId: "llm", kind: "tool", name: "read_file", startedAt: 1140, endedAt: 1200, status: "error",
+    attributes: { arguments: { path: "draft.md", authorization: "[REDACTED]" }, result: [{ type: "text", text: "File missing" }] },
+  };
+  const oldRun = spanRecord([turnSpan(), brokenTool, llmSpan({ messages: [{ role: "user", text: "Review my draft" }], response: "I will look." })]);
+  const latestRun = spanRecord([turnSpan(), llmSpan({
+    messages: [{ role: "user", text: "Summarize the notes" }], response: { text: "Summary preview", truncated: true },
+    systemPrompt: "Summarize clearly", usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120, cachedTokens: 80, reasoningTokens: 5 },
+  })], { turnId: "turn-2", startedAt: 3000, endedAt: 4500 });
+
+  function setupTrace() {
+    let listener: (event: unknown) => void = () => {};
+    (window as any).api = { canvas: {
+      trace: vi.fn(async (nodeId: string) => ({ nodeId, revision: 1, records: nodeId === "node-1" ? [latestRun, oldRun] : [spanRecord([turnSpan(), llmSpan({ response: "Other node" })])] })),
+      onTrace: vi.fn((next) => { listener = next; return () => {}; }),
+    } };
+    localStorage.setItem("loom:workbench:tabs", '["trace"]');
+    return { ...render(<Workbench nodeId="node-1" />), emit: (event: unknown) => act(() => listener(event)) };
+  }
+
+  it("opens the newest run with readable model input, response, usage and full request context", async () => {
+    setupTrace();
+    const detail = await screen.findByRole("article", { name: "第 1 步" });
+    expect(within(detail).getByRole("region", { name: "输入" }).textContent).toContain("Summarize the notes");
+    expect(within(detail).getByRole("region", { name: "输出" }).textContent).toContain("Summary preview\n[TRUNCATED]");
+    fireEvent.click(within(detail).getByRole("button", { name: "Token 用量" }));
+    for (const value of [100, 20, 120, 80, 5]) expect(within(detail).getByText(String(value))).toBeTruthy();
+    fireEvent.click(within(detail).getByRole("button", { name: "完整请求上下文" }));
+    expect(screen.getByText("Summarize clearly")).toBeTruthy();
+  });
+
+  it("searches recent runs by tool name, orders children by time and jumps to a child failure in a successful run", async () => {
+    setupTrace();
+    fireEvent.click(await screen.findByRole("button", { name: "运行历史" }));
+    const search = screen.getByRole("combobox", { name: "搜索运行记录" });
+    expect(screen.getAllByRole("option").map(option => option.textContent?.split("1/1")[0])).toHaveLength(2);
+    fireEvent.change(search, { target: { value: "no-match" } });
+    expect(screen.getByRole("status").textContent).toBe("没有匹配的运行记录");
+    fireEvent.change(search, { target: { value: "read_file" } });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    fireEvent.keyDown(search, { key: "Enter" });
+    const steps = within(screen.getByRole("navigation", { name: "执行步骤" }));
+    expect(steps.getAllByRole("listitem").map(item => item.textContent)).toEqual([expect.stringContaining("01模型调用"), expect.stringContaining("02read_file")]);
+    fireEvent.click(steps.getByRole("button", { name: "定位异常步骤" }));
+    const detail = within(screen.getByRole("article", { name: "第 2 步" }));
+    expect(detail.getByRole("region", { name: "输入" }).textContent).toContain("[REDACTED]");
+    expect(detail.getByRole("region", { name: "输出" }).textContent).toContain("File missing");
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await act(async () => fireEvent.click(detail.getByRole("button", { name: "复制输出" })));
+    expect(writeText).toHaveBeenCalledWith("File missing");
+    fireEvent.click(detail.getByRole("button", { name: "步骤原始数据" }));
+    expect(detail.getByRole("region", { name: "步骤原始数据" }).textContent).toContain('"parentSpanId": "llm"');
+  });
+
+  it("surfaces a child failure in a completed run and returns to the latest run", async () => {
+    const { emit } = setupTrace();
+    await screen.findByRole("heading", { name: "Summarize the notes" });
+    expect(screen.queryByText("1 个步骤失败")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "运行历史" }));
+    fireEvent.click(screen.getAllByRole("option").find(option => option.textContent?.includes("Review my draft"))!);
+    expect(screen.getByRole("heading", { name: "Review my draft" })).toBeTruthy();
+    expect(screen.getByText("1 个步骤失败")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "最新运行" }));
+    expect(screen.getByRole("heading", { name: "Summarize the notes" })).toBeTruthy();
+    emit({ type: "turn_start", operation: "send", turnId: "new", nodeId: "node-1", revision: 2, startedAt: 5000, span: turnSpan(5000) });
+    expect(screen.getByRole("heading", { name: "Summarize the notes" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "最新运行" })).toBeTruthy();
+  });
+
+  it("filters by child failure, preserves selection and focus on live events, and resets on a node switch", async () => {
+    const { emit, rerender } = setupTrace();
+    fireEvent.click(await screen.findByRole("button", { name: "仅异常" }));
+    expect(screen.getByRole("heading", { name: "Review my draft" })).toBeTruthy();
+    const output = screen.getByRole("button", { name: "复制输出" });
+    output.focus();
+    emit({ type: "turn_start", operation: "send", turnId: "new", nodeId: "node-1", revision: 2, startedAt: 5000, span: turnSpan(5000) });
+    expect(document.activeElement).toBe(output);
+    expect(screen.getByRole("article", { name: "第 2 步" }).textContent).toContain("File missing");
+    fireEvent.click(screen.getByRole("button", { name: "运行历史" }));
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    rerender(<Workbench nodeId="node-2" />);
+    expect(await screen.findByText("Other node")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "仅异常" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByRole("combobox")).toBeNull();
   });
 });

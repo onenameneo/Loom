@@ -182,7 +182,9 @@ const assistant = (text: string): AgentMessage => ({ role: "assistant", content:
 const contextModel = async () => ({
   providerId: "local",
   modelId: "test-model",
-  contextWindowTokens: 4_000,
+  // The send-time estimate now counts Loom's full composed prompt plus tool declarations;
+  // keep the fixture window above that fixed overhead so tests exercise the tail budget.
+  contextWindowTokens: 6_000,
   maxOutputTokens: 500,
   available: true,
 });
@@ -195,6 +197,14 @@ const toolResult = (toolCallId: string, toolName: string, text: string): AgentMe
     isError: false,
     timestamp: 0,
   }) as unknown as AgentMessage;
+
+/** Alternating history long enough for the model-local tail to exceed a 2-token budget. */
+function longHistory(turns: number, charsPerMessage: number): AgentMessage[] {
+  return Array.from({ length: turns }, (_, index) => [
+    user(`question ${index} ` + "q".repeat(charsPerMessage)),
+    assistant(`answer ${index} ` + "a".repeat(charsPerMessage)),
+  ]).flat();
+}
 
 describe("createAgentSession turn runner integration", () => {
   it("creates an independent chat branch from a message boundary", () => {
@@ -515,7 +525,7 @@ describe("createAgentSession turn runner integration", () => {
 
     try {
       expect(getTools?.("n1").map((tool) => tool.name)).toEqual(expect.arrayContaining([
-        "now", "calc", "web_fetch", "read", "project_list_files", "project_find_files", "project_grep",
+        "now", "calc", "web_fetch", "read", "project_find_files", "project_grep",
         "write", "edit",
       ]));
     } finally {
@@ -596,7 +606,7 @@ describe("createAgentSession turn runner integration", () => {
     });
     try {
       const childTools = getTools?.("n1") ?? [];
-      expect(childTools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["read", "project_list_files"]));
+      expect(childTools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["read", "project_find_files"]));
       expect(childTools.map((tool) => tool.name)).not.toEqual(expect.arrayContaining(["web_fetch", "task", "write", "edit"]));
       const read = childTools.find((tool) => tool.name === "read")!;
       await expect(read.execute({ toolCallId: "read-1", args: { path: join(external, "outside.txt") } })).rejects.toThrow("outside this Project");
@@ -1255,7 +1265,7 @@ describe("createAgentSession turn runner integration", () => {
   });
 
   it("runs threshold compaction after a completed turn and appends the checkpoint to the node cache", async () => {
-    const store = new MemoryStore([user("old question"), assistant("old answer")]);
+    const store = new MemoryStore(longHistory(20, 60_000));
     const engineMessages = store.listMessages("n1").map((message) => message.content);
     const session = createAgentSession({
       store,
@@ -1263,7 +1273,7 @@ describe("createAgentSession turn runner integration", () => {
       ids: { message: () => "cp-threshold" },
       clock: { now: () => 200 },
       getApiKey: () => "key",
-      resolveContextModel: contextModel,
+      resolveContextModel: async () => ({ ...(await contextModel()), contextWindowTokens: 300_000 }),
       compaction: {
         tailBudgetTokens: 2,
         summarize: vi.fn(async () => ({ summary: "## Goal\nthreshold summary" })),
@@ -1277,7 +1287,7 @@ describe("createAgentSession turn runner integration", () => {
 
     const roles = store.listMessages("n1").map((message) => (message.content as any).role);
     expect(roles).toContain("loomContextCheckpoint");
-    expect(session.list("sess")[0]!.messages.at(-1)).toMatchObject({ role: "checkpoint", text: "## Goal\nthreshold summary" });
+    expect(session.list("sess")[0]!.messages).toContainEqual(expect.objectContaining({ role: "checkpoint", text: "## Goal\nthreshold summary" }));
   });
 
   it("drives automatic compaction from the resolved model window instead of the legacy threshold", async () => {
@@ -1355,7 +1365,7 @@ describe("createAgentSession turn runner integration", () => {
   });
 
   it("does not append a checkpoint when automatic threshold summarization fails", async () => {
-    const store = new MemoryStore([user("old question"), assistant("old answer")]);
+    const store = new MemoryStore(longHistory(20, 60_000));
     const engineMessages = store.listMessages("n1").map((message) => message.content);
     const session = createAgentSession({
       store,
@@ -1363,7 +1373,7 @@ describe("createAgentSession turn runner integration", () => {
       ids: { message: () => "cp-threshold" },
       clock: { now: () => 202 },
       getApiKey: () => "key",
-      resolveContextModel: contextModel,
+      resolveContextModel: async () => ({ ...(await contextModel()), contextWindowTokens: 300_000 }),
       compaction: {
         tailBudgetTokens: 2,
         summarize: vi.fn(async () => {
@@ -1389,7 +1399,8 @@ describe("createAgentSession turn runner integration", () => {
       ids: { message: () => "cp-preflight" },
       clock: { now: () => 201 },
       getApiKey: () => "key",
-      resolveContextModel: contextModel,
+      // Window fits Loom's full prompt + tools; the long tail is what crosses the threshold.
+      resolveContextModel: async () => ({ ...(await contextModel()), contextWindowTokens: 6_000 }),
       compaction: {
         tailBudgetTokens: 2,
         summarize: vi.fn(async () => ({ summary: "## Goal\npreflight summary" })),

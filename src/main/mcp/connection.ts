@@ -50,7 +50,7 @@ export interface McpConnectionHandle {
   readonly transport: McpTransportLike;
   readonly transportKind: McpTransportKind;
   readonly state: McpConnectionState;
-  listTools(options?: { signal?: AbortSignal }): Promise<McpToolListPage>;
+  listTools(params?: { cursor?: string }, options?: { signal?: AbortSignal }): Promise<McpToolListPage>;
   callTool(name: string, args: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<unknown>;
   close(): Promise<void>;
 }
@@ -282,7 +282,7 @@ export function createMcpConnectionManager(options: McpConnectionManagerOptions 
       get state() {
         return record.state;
       },
-      listTools: (callOptions) => withTimeout(created!.client.listTools(undefined, callOptions), timeoutMs, callOptions?.signal),
+      listTools: (params, callOptions) => withTimeout(created!.client.listTools(params, callOptions), timeoutMs, callOptions?.signal),
       callTool: (name, args, callOptions) => withTimeout(created!.client.callTool({ name, arguments: args }, callOptions), timeoutMs, callOptions?.signal),
       close: () => manager.close(record.server.id, record.serverKey),
     };
