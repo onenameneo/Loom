@@ -1,3 +1,4 @@
+import type { ComposerBudgetImage } from "../../common/composerBudget";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import type {
@@ -326,6 +327,23 @@ export default function App() {
     return result.canceled || !result.path ? undefined : result.path;
   }, []);
 
+  const listExternalAgentModels = useCallback(
+    async (tool: ExternalAgentTool, cwd?: string, options?: { forceRefresh?: boolean }) => {
+      if (!window.api?.externalAgent?.models) return { ok: false, message: "模型列表不可用。" };
+      return window.api.externalAgent.models({
+        tool,
+        ...(cwd ? { cwd } : {}),
+        ...(options?.forceRefresh ? { forceRefresh: true } : {}),
+      });
+    },
+    [],
+  );
+
+  const setExternalAgentModel = useCallback(async (id: string, model: string) => {
+    if (!window.api?.externalAgent?.setModel) return { ok: false, message: "模型切换不可用。" };
+    return window.api.externalAgent.setModel({ sessionId: id, model });
+  }, []);
+
   const stopExternalAgent = useCallback(async (id: string) => {
     return window.api?.externalAgent?.stop(id);
   }, []);
@@ -334,10 +352,11 @@ export default function App() {
     return window.api?.externalAgent?.cancel(id);
   }, []);
 
-  const promptExternalAgent = useCallback(async (id: string, text: string) => {
+  const promptExternalAgent = useCallback(async (id: string, text: string, images?: ComposerBudgetImage[]) => {
     if (!window.api?.externalAgent) return { ok: false, message: "外部 agent 不可用。" };
-    return window.api.externalAgent.prompt({ sessionId: id, text });
-  }, []);
+    const result = await window.api.externalAgent.prompt({ sessionId: id, text, ...(images?.length ? { images } : {}) });
+    return result.reason === "invalid-images" ? { ok: false, message: t("composer.invalidImages") } : result;
+  }, [t]);
 
   const respondExternalAgentPermission = useCallback(
     async (id: string, requestId: string, optionId: string | null) => {
@@ -496,6 +515,8 @@ export default function App() {
     pickExternalAgentDir,
     startExternalAgent,
     stopExternalAgent,
+    listExternalAgentModels,
+    setExternalAgentModel,
     cancelExternalAgent,
     promptExternalAgent,
     respondExternalAgentPermission,

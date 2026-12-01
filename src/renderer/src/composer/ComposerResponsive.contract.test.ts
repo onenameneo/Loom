@@ -10,6 +10,6 @@ describe("composer narrow-column responsive contract", () => {
     expect(css).toContain("@container composer (max-width: 450px)");
     expect(css).toMatch(/\.composer-telemetry-item\s*\{[\s\S]*?flex:\s*0 0 auto;/);
     expect(css).toMatch(/\.model-switcher-root\s*\{[\s\S]*?min-width:\s*0;/);
-    expect(css).toMatch(/@container composer \(max-width: 450px\)[\s\S]*?\.model-switcher-root\s*\{[\s\S]*?display:\s*none;/);
+    expect(css).toMatch(/@container composer \(max-width: 450px\)[\s\S]*?\.model-switcher-root:not\(\.composer-wrap--external \*\)\s*\{\s*display:\s*none;/);
   });
 });

@@ -25,6 +25,10 @@ export function initialExternalAgentState(sessions: ExternalAgentSessionDto[]): 
   };
 }
 
+function isComposerSnapshot(event: ExternalAgentEvent): boolean {
+  return event.type === "plan" || event.type === "context_usage";
+}
+
 export function applyExternalEvent(
   state: ExternalAgentUiState,
   event: ExternalAgentEvent,
@@ -46,7 +50,10 @@ export function applyExternalEvent(
   const last = existing[existing.length - 1];
   let nextEvents: ExternalAgentEvent[];
 
-  if (
+  if (isComposerSnapshot(event)) {
+    const index = existing.findIndex((snapshot) => snapshot.type === event.type);
+    nextEvents = index < 0 ? [...existing, event] : existing.map((snapshot, i) => i === index ? event : snapshot);
+  } else if (
     last &&
     (event.type === "assistant_delta" || event.type === "thought_delta") &&
     last.type === event.type
@@ -54,8 +61,10 @@ export function applyExternalEvent(
     const text = (last.text + event.text).slice(-MAX_DELTA_CHARS);
     nextEvents = [...existing.slice(0, -1), { ...last, text }];
   } else {
-    nextEvents = [...existing, event].slice(-MAX_EVENTS);
+    nextEvents = [...existing, event];
   }
+  if (nextEvents.length > MAX_EVENTS) nextEvents.splice(nextEvents.findIndex((entry) => !isComposerSnapshot(entry)), 1);
+  if (isComposerSnapshot(event)) return { ...state, events: { ...state.events, [sessionId]: nextEvents } };
 
   const status = nextStatus(event, state.sessions.find((session) => session.id === sessionId)?.status);
   const sessions = state.sessions.map((session) =>
@@ -172,7 +181,7 @@ function nextStatus(
 ): ExternalAgentSessionStatus {
   if (event.type === "permission" || event.type === "question") return "waiting";
   if (event.type === "turn_end") return event.reason === "failed" ? "error" : "ready";
-  if (event.type === "error") return "error";
+  if (event.type === "error") return event.disconnected ? "stopped" : "error";
   if (event.type === "user_message" || event.type === "assistant_delta" || event.type === "thought_delta") {
     return current === "waiting" ? "waiting" : "thinking";
   }

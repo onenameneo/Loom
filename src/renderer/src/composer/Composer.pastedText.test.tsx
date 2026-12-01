@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Composer } from "./Composer";
@@ -16,6 +16,26 @@ function Harness({ nodeId = "paste-node", onSubmit = vi.fn(), initialValue = "" 
       onStop={vi.fn()} onOpenPersona={vi.fn()} onClearNode={vi.fn()} onRegenerate={vi.fn()} onSetModel={vi.fn()} onCompact={vi.fn()} />
     <output data-testid="canonical-draft">{value}</output>
   </>;
+}
+
+type Submit = Parameters<typeof Composer>[0]["onSubmit"];
+
+function RaceHarness({ nodeId, onSubmit }: { nodeId: string; onSubmit: Submit }) {
+  const [value, setValue] = useState("");
+  useEffect(() => { setValue(""); }, [nodeId]);
+  return <>
+    <Composer nodeId={nodeId} value={value} onChange={setValue} busy={false} placeholder="Ask" canRegenerate={false}
+      onSubmit={(...args) => { const result = onSubmit(...args); if (result) setValue(""); return result; }}
+      onStop={vi.fn()} onOpenPersona={vi.fn()} onClearNode={vi.fn()} onRegenerate={vi.fn()} onSetModel={vi.fn()} onCompact={vi.fn()} />
+    <button type="button" onClick={() => setValue("")}>清空</button>
+    <output data-testid="canonical-draft">{value}</output>
+  </>;
+}
+
+function pendingSubmit() {
+  let fail!: (result: { ok: boolean }) => void;
+  const onSubmit = vi.fn(() => new Promise<{ ok: boolean }>((resolve) => { fail = resolve; }));
+  return { onSubmit, fail: (result: { ok: boolean } = { ok: false }) => fail(result) };
 }
 
 function paste(text = source) {
@@ -130,6 +150,34 @@ describe("Composer pasted text", () => {
     fireEvent.click(screen.getByRole("button", { name: "完成" }));
     await waitFor(() => expect(document.activeElement).toBe(input));
     expect([input.selectionStart, input.selectionEnd]).toEqual([10, 12]);
+  });
+
+  it("does not restore a failed submission after switching nodes and coming back", async () => {
+    const { onSubmit, fail } = pendingSubmit();
+    const { rerender } = render(<RaceHarness nodeId="first" onSubmit={onSubmit} />);
+    paste();
+    fireEvent.keyDown(screen.getByPlaceholderText("Ask"), { key: "Enter" });
+    rerender(<RaceHarness nodeId="second" onSubmit={onSubmit} />);
+    rerender(<RaceHarness nodeId="first" onSubmit={onSubmit} />);
+
+    await act(async () => { fail(); });
+
+    expect(screen.getByTestId("canonical-draft").textContent).toBe("");
+    expect(screen.queryByRole("button", { name: /文本片段 1.*字符/ })).toBeNull();
+  });
+
+  it("does not restore a failed submission over a newer edit that was cleared", async () => {
+    const { onSubmit, fail } = pendingSubmit();
+    render(<RaceHarness nodeId="first" onSubmit={onSubmit} />);
+    paste();
+    fireEvent.keyDown(screen.getByPlaceholderText("Ask"), { key: "Enter" });
+    fireEvent.change(screen.getByPlaceholderText("Ask"), { target: { value: "newer" } });
+    fireEvent.click(screen.getByRole("button", { name: "清空" }));
+
+    await act(async () => { fail(); });
+
+    expect(screen.getByTestId("canonical-draft").textContent).toBe("");
+    expect(screen.queryByRole("button", { name: /文本片段 1.*字符/ })).toBeNull();
   });
 
   it("offers the larger editor when text wraps beyond the visible input height", () => {

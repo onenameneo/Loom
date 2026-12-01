@@ -1,3 +1,4 @@
+import type { ExternalPromptInput } from "../../common/externalPrompt";
 import type { AgentMetricTotals, LlmUsage } from "../../../common/telemetry";
 import type { ComposerBudgetPreviewInput } from "../../../common/composerBudget";
 import type { SelectionContextNote } from "../../../common/selectionContext";
@@ -12,6 +13,8 @@ import type {
   ExternalAgentProjectCandidate,
   ExternalAgentSessionDto,
   ExternalAgentTool,
+  ExternalModelCatalogSnapshot,
+  ExternalModelOption,
 } from "../../../common/externalAgents";
 
 export type {
@@ -21,6 +24,8 @@ export type {
   ExternalAgentProjectCandidate,
   ExternalAgentSessionDto,
   ExternalAgentTool,
+  ExternalModelCatalogSnapshot,
+  ExternalModelOption,
 };
 
 export {};
@@ -577,12 +582,19 @@ declare global {
       };
       externalAgent: {
         list: () => Promise<ExternalAgentSessionDto[]>;
+        models: (arg: { tool: ExternalAgentTool; cwd?: string; forceRefresh?: boolean }) => Promise<{
+          ok: boolean;
+          models?: ExternalModelOption[];
+          snapshot?: ExternalModelCatalogSnapshot;
+          message?: string;
+        }>;
         start: (arg: { tool: ExternalAgentTool; cwd: string; model?: string; resume?: string }) => Promise<{
           ok: boolean;
           session?: ExternalAgentSessionDto;
           message?: string;
         }>;
-        prompt: (arg: { sessionId: string; text: string }) => Promise<{ ok: boolean; message?: string }>;
+        prompt: (arg: ExternalPromptInput) => Promise<{ ok: boolean; message?: string; reason?: "invalid-images" }>;
+        setModel: (arg: { sessionId: string; model: string }) => Promise<{ ok: boolean; message?: string }>;
         cancel: (sessionId: string) => Promise<{ ok: boolean; message?: string }>;
         respondPermission: (arg: { sessionId: string; requestId: string; optionId?: string | null }) => Promise<{ ok: boolean; message?: string }>;
         answerQuestion: (arg: { sessionId: string; requestId: string; answers: Record<string, string[]> }) => Promise<{ ok: boolean; message?: string }>;

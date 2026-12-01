@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
-import { Bot, ChevronDown, ChevronRight, Folder, MoreHorizontal, Plus, Terminal } from "lucide-react";
+import { Bot, ChevronRight, Folder, MoreHorizontal, Plus, Terminal } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import type { ExternalAgentProjectCandidate, ExternalAgentTool } from "../../../common/externalAgents";
 import type { SurfaceCtx } from "../surfaces";
 import { ConfirmDialog, Modal } from "../ui/dialogs";
+import { Disclosure } from "../ui/Disclosure";
 import { buttonClassName } from "../ui/styles";
 import { cn } from "../ui/styles";
+import { useI18n } from "../i18n/I18nProvider";
 import { mergeProjectSessions, type ProjectSessionEntry } from "./externalAgentState";
 
 const EXPANSION_KEY = "loom:sidebar:expanded-workstation-projects";
@@ -38,6 +40,7 @@ function dotClass(entry: ProjectSessionEntry): string {
 }
 
 export function WorkstationProjects({ ctx, onOpen }: { ctx: SurfaceCtx; onOpen: () => void }) {
+  const { t } = useI18n();
   const projects = ctx.externalAgentProjects ?? [];
   const [expanded, setExpanded] = useState<Set<string>>(readExpanded);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -52,9 +55,8 @@ export function WorkstationProjects({ ctx, onOpen }: { ctx: SurfaceCtx; onOpen: 
     localStorage.setItem(EXPANSION_KEY, JSON.stringify([...expanded]));
   }, [expanded]);
 
-  function toggle(cwd: string) {
+  function toggle(cwd: string, opening: boolean) {
     setError(null);
-    const opening = !expanded.has(cwd);
     setExpanded((current) => {
       const next = new Set(current);
       if (opening) next.add(cwd);
@@ -94,7 +96,10 @@ export function WorkstationProjects({ ctx, onOpen }: { ctx: SurfaceCtx; onOpen: 
     setBusyKey(entry.key);
     setError(null);
     try {
-      if (entry.sessionId) {
+      const hasEvents = entry.sessionId
+        ? (ctx.externalAgentEvents?.[entry.sessionId]?.length ?? 0) > 0
+        : false;
+      if (entry.sessionId && (entry.live || hasEvents || !entry.nativeSessionId)) {
         ctx.setActiveExternalAgentId?.(entry.sessionId);
         onOpen();
         return;
@@ -155,26 +160,33 @@ export function WorkstationProjects({ ctx, onOpen }: { ctx: SurfaceCtx; onOpen: 
           const waiting = entries.some((entry) => entry.status === "waiting");
           const loadingHistory = ctx.externalAgentHistoryLoading?.[project.cwd];
           return (
-            <div key={project.cwd}>
-              <div className="group/project relative flex items-center">
-                <button
-                  type="button"
-                  className="sb-project flex min-h-[38px] w-full min-w-0 items-center gap-[7px] rounded-loom-sm border-0 bg-transparent px-[9px] py-[6px] pr-[52px] text-left text-[12.5px] text-loom-muted hover:bg-loom-text/6 hover:text-loom-text"
-                  onClick={() => toggle(project.cwd)}
-                  title={project.cwd}
-                  aria-expanded={isOpen}
-                >
-                  {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                  <Folder size={14} />
+            <Disclosure
+              key={project.cwd}
+              className="sb-workstation-project"
+              open={isOpen}
+              onOpenChange={(open) => toggle(project.cwd, open)}
+              contentClassName="sb-workstation-project__content"
+              trigger={
+                <button type="button" className="sb-project sb-project--workstation" title={project.cwd}>
+                  <ChevronRight size={13} className="sb-workstation-project__chevron" aria-hidden="true" />
+                  <span className="sb-project-icon">
+                    <Folder size={14} />
+                    {(live.length > 0 || waiting) && (
+                      <span
+                        className={cn("state-dot sb-project-icon__dot", waiting ? "waiting" : "active")}
+                        aria-label={waiting ? t("monitor.livenessWaiting") : t("monitor.active")}
+                        title={waiting ? t("monitor.livenessWaiting") : t("monitor.active")}
+                      />
+                    )}
+                  </span>
                   <span className="min-w-0 flex-1 truncate">{project.name}</span>
-                  {!isOpen && (live.length > 0 || waiting) && (
-                    <span className={cn("state-dot", waiting ? "waiting" : "active")} />
-                  )}
-                  {!isOpen && entries.length > 0 && (
-                    <span className="text-[11px] tabular-nums text-loom-faint">{entries.length}</span>
+                  {entries.length > 0 && (
+                    <span className="min-w-[18px] shrink-0 text-right text-[11px] tabular-nums text-loom-faint">{entries.length}</span>
                   )}
                 </button>
-                <div className="absolute inset-y-0 right-1 flex items-center opacity-0 focus-within:opacity-100 group-hover/project:opacity-100">
+              }
+              afterTrigger={<>
+                <div className="sb-workstation-project__actions">
                   <DropdownMenu.Root>
                     <DropdownMenu.Trigger asChild>
                       <button
@@ -204,14 +216,15 @@ export function WorkstationProjects({ ctx, onOpen }: { ctx: SurfaceCtx; onOpen: 
                     </DropdownMenu.Portal>
                   </DropdownMenu.Root>
                 </div>
-              </div>
-
-              {project.missing && (
-                <div className="sb-hint px-[30px] pb-[4px] text-[11px] text-loom-warn">目录缺失</div>
-              )}
-
-              {isOpen && (
-                <div className="sb-agent-group">
+                {project.missing && (
+                  <div className="sb-hint px-[30px] pb-[4px] text-[11px] text-loom-warn">目录缺失</div>
+                )}
+              </>}
+            >
+              {/* Radix measures its outer content with transitions disabled. */}
+              <div className={cn("sb-collapse", isOpen && "open")}>
+                <div className="sb-collapse-inner">
+                  <div className="sb-agent-group sb-workstation-project__sessions">
                   {entries.map((entry) => (
                     <button
                       key={entry.key}
@@ -219,12 +232,20 @@ export function WorkstationProjects({ ctx, onOpen }: { ctx: SurfaceCtx; onOpen: 
                       className={cn("sb-agent-session", entry.live && "live", busyKey === entry.key && "opacity-60")}
                       onClick={() => void openSession(entry, project.cwd)}
                       disabled={busyKey === entry.key}
+                      aria-current={entry.sessionId && entry.sessionId === ctx.activeExternalAgentId ? "true" : undefined}
                       title={entry.title}
                     >
                       <span className="sb-agent-body">
                         <span className="sb-agent-row">
                           <span className="sb-agent-name">{entry.title}</span>
                           <span className="sb-agent-time">{relative(entry.updatedAt)}</span>
+                          {entry.live && (
+                            <span
+                              className={cn("state-dot shrink-0 self-center", dotClass(entry))}
+                              aria-label={entry.status === "waiting" ? t("monitor.livenessWaiting") : t("monitor.active")}
+                              title={entry.status === "waiting" ? t("monitor.livenessWaiting") : t("monitor.active")}
+                            />
+                          )}
                         </span>
                         <span className="sb-agent-sub">
                           <span className={cn("sb-agent-state", dotClass(entry))}>
@@ -242,9 +263,10 @@ export function WorkstationProjects({ ctx, onOpen }: { ctx: SurfaceCtx; onOpen: 
                   {!loadingHistory && entries.length === 0 && (
                     <div className="sb-hint px-[30px] py-[4px] text-[11px] text-loom-faint">暂无会话</div>
                   )}
+                  </div>
                 </div>
-              )}
-            </div>
+              </div>
+            </Disclosure>
           );
         })
       )}

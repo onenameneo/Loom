@@ -18,7 +18,9 @@ const statusClasses = {
   pending: "text-loom-faint",
 } as const;
 
-export function TodoProgressPanel({ plan }: { plan?: TodoPlanSnapshot }) {
+export function TodoProgressPanel({ plan }: {
+  plan?: Pick<TodoPlanSnapshot, "planId" | "todos"> & Partial<Pick<TodoPlanSnapshot, "status">>;
+}) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(true);
   useEffect(() => { setExpanded(true); }, [plan?.planId]);

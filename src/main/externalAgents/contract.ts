@@ -1,10 +1,13 @@
+import type { ExternalPromptImage } from "../../common/externalPrompt";
 import type {
   ExternalAgentCapabilities,
   ExternalAgentEvent,
   ExternalAgentHistorySession,
   ExternalAgentProjectCandidate,
   ExternalAgentSessionRecord,
+  ExternalAgentSessionSource,
   ExternalAgentTool,
+  ExternalModelOption,
 } from "../../common/externalAgents";
 
 export interface ExternalAgentStartInput {
@@ -14,6 +17,10 @@ export interface ExternalAgentStartInput {
   resume?: string;
   /** 从历史恢复时复用既有 Loom 会话 id，避免 UI 选中项跳走。 */
   sessionId?: string;
+  /** 会话元数据由 registry 决定，driver 必须在首次 session 事件前写入。 */
+  source?: ExternalAgentSessionSource;
+  title?: string;
+  projectCwd?: string;
 }
 
 export type EmitExternalAgentEvent = (event: ExternalAgentEvent) => void;
@@ -26,7 +33,9 @@ export interface AgentProtocolDriver {
   readonly tool: ExternalAgentTool;
   readonly capabilities: ExternalAgentCapabilities;
   start(input: ExternalAgentStartInput): Promise<ExternalAgentSessionRecord>;
-  prompt(session: ExternalAgentSessionRecord, text: string): Promise<void>;
+  prompt(session: ExternalAgentSessionRecord, text: string, images?: ExternalPromptImage[]): Promise<void>;
+  /** 切换后续回合使用的模型；省略表示 provider 只接受默认模型。 */
+  setModel?(session: ExternalAgentSessionRecord, model: string): Promise<void>;
   cancel(session: ExternalAgentSessionRecord): Promise<void>;
   respondPermission(
     session: ExternalAgentSessionRecord,
@@ -49,6 +58,8 @@ export interface AgentProtocolDriver {
   listHistory?(input: { cwd: string; limit?: number }): Promise<ExternalAgentHistorySession[]>;
   /** 读取最小历史回放：文本 + 工具单行摘要。 */
   readHistory?(session: ExternalAgentSessionRecord, limit?: number): Promise<ExternalAgentEvent[]>;
+  /** provider 原生可用模型，用于启动前选择。 */
+  listModels?(input?: { cwd?: string }): Promise<ExternalModelOption[]>;
 }
 
 export function newSessionId(): string {

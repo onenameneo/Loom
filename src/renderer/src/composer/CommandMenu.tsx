@@ -36,6 +36,7 @@ export function CommandMenu({ ctx }: { ctx: CmdCtx }) {
         type="button"
         className="cmd-plus"
         title={t("composer.insert")}
+        aria-label={t("composer.insert")}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => {

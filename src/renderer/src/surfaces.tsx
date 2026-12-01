@@ -1,3 +1,4 @@
+import type { ComposerBudgetImage } from "../../common/composerBudget";
 import { useMemo } from "react";
 import { CircleStop, Copy, Square } from "lucide-react";
 import type {
@@ -11,6 +12,8 @@ import type {
   ExternalAgentProjectCandidate,
   ExternalAgentSessionDto,
   ExternalAgentTool,
+  ExternalModelCatalogSnapshot,
+  ExternalModelOption,
 } from "./env";
 import { IconEye, IconPlus, IconSettings, IconProject } from "./icons";
 import SessionCanvas from "./canvas/SessionCanvas";
@@ -52,8 +55,19 @@ export interface SurfaceCtx {
     model?: string,
   ) => Promise<{ ok: boolean; message?: string }>;
   stopExternalAgent?: (id: string) => Promise<unknown>;
+  setExternalAgentModel?: (id: string, model: string) => Promise<{ ok: boolean; message?: string }>;
+  listExternalAgentModels?: (
+    tool: ExternalAgentTool,
+    cwd?: string,
+    options?: { forceRefresh?: boolean },
+  ) => Promise<{
+    ok: boolean;
+    models?: ExternalModelOption[];
+    snapshot?: ExternalModelCatalogSnapshot;
+    message?: string;
+  }>;
   cancelExternalAgent?: (id: string) => Promise<unknown>;
-  promptExternalAgent?: (id: string, text: string) => Promise<{ ok: boolean; message?: string }>;
+  promptExternalAgent?: (id: string, text: string, images?: ComposerBudgetImage[]) => Promise<{ ok: boolean; message?: string }>;
   respondExternalAgentPermission?: (
     id: string,
     requestId: string,
@@ -262,6 +276,8 @@ export function MonitorPanel({ ctx }: { ctx: SurfaceCtx }) {
         onPickDir={ctx.pickExternalAgentDir ?? (async () => undefined)}
         onStart={ctx.startExternalAgent ?? (async () => ({ ok: false, message: "外部 agent 不可用。" }))}
         onStop={ctx.stopExternalAgent ?? (async () => undefined)}
+        onListModels={ctx.listExternalAgentModels}
+        onSetModel={ctx.setExternalAgentModel}
         onCancel={ctx.cancelExternalAgent ?? (async () => undefined)}
         onPrompt={ctx.promptExternalAgent ?? (async () => ({ ok: false, message: "外部 agent 不可用。" }))}
         onPermission={ctx.respondExternalAgentPermission ?? (async () => undefined)}

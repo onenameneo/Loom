@@ -1,3 +1,4 @@
+import type { ExternalPromptImage } from "../../common/externalPrompt";
 import { spawn, type ChildProcessWithoutNullStreams } from "child_process";
 import type {
   CanUseTool,
@@ -8,6 +9,8 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import {
   boundedText,
+  externalContextUsage,
+  type ExternalPlanStep,
   type ExternalAgentCapabilities,
   type ExternalAgentEvent,
   type ExternalAgentHistorySession,
@@ -15,12 +18,16 @@ import {
   type ExternalAgentQuestion,
   type ExternalAgentSessionRecord,
   type ExternalAgentTool,
+  type ExternalModelOption,
 } from "../../common/externalAgents";
 import type { AgentProtocolDriver, EmitExternalAgentEvent, ExternalAgentStartInput } from "./contract";
 import { newSessionId } from "./contract";
 import { normalizeCwd, projectName } from "./paths";
 
 const STDERR_TAIL = 12_000;
+const CLAUDE_DEFAULT_SETTING_SOURCES = ["user", "project", "local"] as const;
+const CLAUDE_SETTINGS_TIMEOUT_MS = 3_000;
+const CLAUDE_TIER_ALIASES = new Set(["opus", "sonnet", "haiku"]);
 
 type Json = Record<string, unknown>;
 
@@ -33,12 +40,30 @@ interface ClaudeSessionState {
   stderr: string;
   interrupted: boolean;
   sawStreamText: boolean;
+  contextRevision: number;
+  plan: Map<string, ExternalPlanStep>;
+  pendingPlanTools: Map<string, { name: string; input: Json }>;
   disposed: boolean;
 }
+
+type ClaudeSupportedModel = {
+  value?: string;
+  resolvedModel?: string;
+  displayName?: string;
+  name?: string;
+  description?: string;
+  isDefault?: boolean;
+  legacy?: boolean;
+  disabled?: boolean;
+};
 
 type ClaudeQueryLike = AsyncIterable<unknown> & {
   interrupt(): Promise<unknown>;
   close(): void;
+  setModel?(model?: string): Promise<void>;
+  supportedModels?(): Promise<ClaudeSupportedModel[]>;
+  getSettings?(): Promise<unknown>;
+  getContextUsage?(options: { detail: "summary" }): Promise<{ totalTokens: number; rawMaxTokens: number }>;
 };
 
 interface ClaudeSessionInfo {
@@ -119,6 +144,8 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
     subagents: true,
     usage: true,
     plan: true,
+    modelSwitch: "live",
+    images: true,
   };
 
   private readonly sessions = new Map<string, ClaudeSessionState>();
@@ -137,9 +164,10 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
         tool: "claude",
         nativeSessionId: input.resume ?? "",
         cwd: input.cwd,
-        ...(input.model ? { model: input.model } : {}),
-        source: "loom",
-        projectCwd: input.cwd,
+        ...(input.model ? { model: input.model, modelSource: "selected" as const } : {}),
+        ...(input.title ? { title: input.title } : {}),
+        source: input.source ?? "loom",
+        projectCwd: input.projectCwd ?? input.cwd,
         status: "starting",
         createdAt: Date.now(),
         updatedAt: Date.now(),
@@ -149,6 +177,9 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
       stderr: "",
       interrupted: false,
       sawStreamText: false,
+      contextRevision: 0,
+      plan: new Map(),
+      pendingPlanTools: new Map(),
       disposed: false,
       query: undefined as unknown as ClaudeQueryLike,
     };
@@ -178,6 +209,7 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
         prompt: queue,
         options: {
           cwd: input.cwd,
+          settingSources: [...CLAUDE_DEFAULT_SETTING_SOURCES],
           ...(input.model ? { model: input.model } : {}),
           ...(input.resume ? { resume: input.resume } : {}),
           includePartialMessages: true,
@@ -187,8 +219,7 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
         },
       }) as unknown as ClaudeQueryLike;
       state.query = query;
-      // init 只有在首条用户消息之后才到达；不能阻塞 start。
-      void this.consume(state, query);
+
     } catch (error) {
       throw new Error(this.explain(error, state.stderr));
     }
@@ -197,18 +228,31 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
     state.record.updatedAt = Date.now();
     this.sessions.set(state.record.id, state);
     this.emit({ type: "session", session: { ...state.record, capabilities: this.capabilities } });
+    void this.consume(state, state.query);
     return state.record;
   }
 
-  async prompt(session: ExternalAgentSessionRecord, text: string): Promise<void> {
+  async prompt(session: ExternalAgentSessionRecord, text: string, images: ExternalPromptImage[] = []): Promise<void> {
     const state = this.require(session.id);
     state.interrupted = false;
     state.sawStreamText = false;
+    state.contextRevision++;
+    state.pendingPlanTools.clear();
     state.queue.push({
       type: "user",
-      message: { role: "user", content: [{ type: "text", text }] },
+      message: { role: "user", content: [
+        ...(text ? [{ type: "text" as const, text }] : []),
+        ...images.map(({ mimeType, data }) => ({ type: "image" as const, source: { type: "base64" as const, media_type: mimeType, data } })),
+      ] },
       parent_tool_use_id: null,
     });
+  }
+
+  async setModel(session: ExternalAgentSessionRecord, model: string): Promise<void> {
+    const state = this.require(session.id);
+    await state.query.setModel?.(model);
+    state.record.model = model;
+    state.record.modelSource = "selected";
   }
 
   async cancel(session: ExternalAgentSessionRecord): Promise<void> {
@@ -251,6 +295,8 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
     if (!state) return;
     state.disposed = true;
     this.sessions.delete(session.id);
+    for (const settle of state.pending.values()) settle(null);
+    state.pending.clear();
     state.queue.close();
     try {
       state.query.close();
@@ -305,6 +351,54 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
     }));
   }
 
+  async listModels(input?: { cwd?: string }): Promise<ExternalModelOption[]> {
+    const targetCwd = normalizeCwd(input?.cwd ?? process.cwd());
+    for (const state of this.sessions.values()) {
+      if (state.disposed || !state.query.supportedModels) continue;
+      if (normalizeCwd(state.record.cwd) !== targetCwd) continue;
+      try {
+        const [models, appliedModel] = await Promise.all([
+          raceWithTimeout(
+            state.query.supportedModels(),
+            15_000,
+            "Claude model catalog timed out.",
+          ),
+          readClaudeAppliedModel(state.query),
+        ]);
+        return normalizeClaudeModels(models, appliedModel);
+      } catch {
+        // Reuse failed; fall back to a one-shot probe without disturbing the live session.
+        break;
+      }
+    }
+
+    const sdk = await this.loadSdk();
+    const controller = new AbortController();
+    const query = sdk.query({
+      prompt: (async function* () { await new Promise(() => {}); })(),
+      options: {
+        cwd: input?.cwd ?? process.cwd(),
+        settingSources: [...CLAUDE_DEFAULT_SETTING_SOURCES],
+        abortController: controller,
+      },
+    }) as ClaudeQueryLike;
+    try {
+      if (!query.supportedModels) return [];
+      const [models, appliedModel] = await Promise.all([
+        raceWithTimeout(
+          query.supportedModels(),
+          15_000,
+          "Claude model catalog timed out.",
+        ),
+        readClaudeAppliedModel(query),
+      ]);
+      return normalizeClaudeModels(models, appliedModel);
+    } finally {
+      query.close();
+      controller.abort();
+    }
+  }
+
   async readHistory(session: ExternalAgentSessionRecord, limit = 200): Promise<ExternalAgentEvent[]> {
     const sdk = await this.loadSdk();
     if (!sdk.getSessionMessages) return [];
@@ -319,14 +413,28 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
     const sessionId = state.record.id;
     try {
       for await (const raw of query) {
+        if (state.disposed) return;
         const message = raw as Json;
         if (message.type === "system" && message.subtype === "init") {
           const nativeId = typeof message.session_id === "string" ? message.session_id : "";
-          if (typeof message.model === "string" && !state.record.model) state.record.model = message.model;
+          const reportedModel = typeof message.model === "string" ? message.model.trim() : "";
+          let changed = false;
+          if (
+            reportedModel &&
+            (!state.record.model || state.record.modelSource === "default") &&
+            state.record.model !== reportedModel
+          ) {
+            state.record.model = reportedModel;
+            state.record.modelSource = "reported";
+            changed = true;
+          }
           if (nativeId && nativeId !== state.record.nativeSessionId) {
             state.record.nativeSessionId = nativeId;
+            changed = true;
+          }
+          if (changed) {
             state.record.updatedAt = Date.now();
-            // 首次提示后才知道原生 session id；补发一次会话事件让 registry 持久化。
+            // 首次提示或恢复握手后补发会话事件，让 registry 同步原生 session id 与实报模型。
             this.emit({ type: "session", session: { ...state.record, capabilities: this.capabilities } });
           }
           continue;
@@ -354,6 +462,7 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
           } else {
             this.emit({ type: "turn_end", sessionId, reason: "completed" });
           }
+          void this.refreshContextUsage(state);
           continue;
         }
         if (message.type === "auth_status" && message.error) {
@@ -365,13 +474,25 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
           });
         }
       }
-    } catch (error) {
-      if (!state.disposed) {
-        const message = this.explain(error, state.stderr);
-        this.emit({ type: "error", sessionId, message, hint: "请确认 Claude Code 已登录且网络可用。" });
-        this.emit({ type: "turn_end", sessionId, reason: "failed", message });
+      if (!state.disposed && this.sessions.get(sessionId) === state) {
+        this.closeSession(state, "Claude Code closed its message stream.");
       }
+      return;
+    } catch (error) {
+      if (state.disposed || this.sessions.get(sessionId) !== state) return;
+      this.closeSession(state, this.explain(error, state.stderr));
     }
+  }
+
+  private async refreshContextUsage(state: ClaudeSessionState): Promise<void> {
+    if (!state.query.getContextUsage) return;
+    const revision = ++state.contextRevision;
+    const result = await Promise.resolve().then(() => state.query.getContextUsage?.({ detail: "summary" })).catch(() => undefined);
+    if (state.disposed || revision !== state.contextRevision) return;
+    this.emit({
+      type: "context_usage", sessionId: state.record.id,
+      usage: externalContextUsage(result?.totalTokens, result?.rawMaxTokens) ?? null,
+    });
   }
 
   private streamEvent(state: ClaudeSessionState, message: Json): void {
@@ -394,6 +515,11 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
       if (block.type === "tool_use") {
         const toolCallId = typeof block.id === "string" ? block.id : undefined;
         if (!toolCallId) continue;
+        if (!message.parent_tool_use_id && typeof block.name === "string"
+          && ["TodoWrite", "TaskCreate", "TaskUpdate"].includes(block.name)
+          && block.input && typeof block.input === "object" && state.pendingPlanTools.size < 50) {
+          state.pendingPlanTools.set(toolCallId, { name: block.name, input: block.input as Json });
+        }
         const input = boundedText(block.input, 1_200);
         this.emit({
           type: "tool_start",
@@ -414,6 +540,9 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
     if (!Array.isArray(content)) return;
     for (const block of content as Json[]) {
       if (block.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
+      const planTool = state.pendingPlanTools.get(block.tool_use_id);
+      state.pendingPlanTools.delete(block.tool_use_id);
+      if (planTool && block.is_error !== true) this.updatePlan(state, planTool, message.tool_use_result);
       const output = boundedText(block.content);
       this.emit({
         type: "tool_end",
@@ -425,12 +554,42 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
     }
   }
 
+  private updatePlan(state: ClaudeSessionState, tool: { name: string; input: Json }, result: unknown): void {
+    const text = (value: unknown) => typeof value === "string" ? value.trim().slice(0, 500) : "";
+    const status = (value: unknown) => value === "pending" || value === "in_progress" || value === "completed" ? value : undefined;
+    const { name, input } = tool;
+    if (name === "TodoWrite" && Array.isArray(input.todos)) {
+      state.plan.clear();
+      for (const [index, todo] of input.todos.slice(0, 50).entries()) {
+        const content = text(todo?.content);
+        const stepStatus = status(todo?.status);
+        const id = `todo:${index}`;
+        if (content && stepStatus) state.plan.set(id, { id, content, status: stepStatus });
+      }
+    } else if (name === "TaskCreate") {
+      const task = (result as { task?: Json } | undefined)?.task;
+      const content = text(task?.subject ?? input.subject);
+      if (typeof task?.id !== "string" || !task.id || task.id.length > 100 || !content || state.plan.size >= 50) return;
+      const id = `task:${task.id}`;
+      state.plan.set(id, { id, content, status: "pending" });
+    } else if (name === "TaskUpdate") {
+      const taskId = input.taskId ?? input.task_id ?? input.id;
+      const id = `task:${typeof taskId === "string" ? taskId : ""}`;
+      const step = state.plan.get(id);
+      if (!step) return;
+      if (input.status === "deleted") state.plan.delete(id);
+      else state.plan.set(id, { id, content: text(input.subject) || step.content, status: status(input.status) ?? step.status });
+    } else return;
+    this.emit({ type: "plan", sessionId: state.record.id, planId: state.record.id, steps: [...state.plan.values()] });
+  }
+
   private async canUseTool(
     state: ClaudeSessionState,
     toolName: string,
     input: Record<string, unknown>,
     options: Parameters<CanUseTool>[2],
   ): Promise<PermissionResult> {
+    if (state.disposed || options.signal.aborted) return { behavior: "deny", message: "Session or request closed." };
     const requestId = `perm:${options.toolUseID}`;
 
     if (toolName === "AskUserQuestion") {
@@ -508,6 +667,14 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
     return { behavior: "deny", message: "User denied the request." };
   }
 
+  /** Close the stream once; a confirmed native id stays available for resume. */
+  private closeSession(state: ClaudeSessionState, message: string): void {
+    state.disposed = true;
+    const cleanup = this.dispose(state.record);
+    this.emit({ type: "error", sessionId: state.record.id, message, disconnected: true });
+    void cleanup;
+  }
+
   private require(id: string): ClaudeSessionState {
     const state = this.sessions.get(id);
     if (!state) throw new Error(`Claude session is not running: ${id}`);
@@ -526,6 +693,146 @@ export class ClaudeSdkDriver implements AgentProtocolDriver {
 }
 
 let sdkPromise: Promise<ClaudeSdkModule> | undefined;
+
+function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+async function readClaudeAppliedModel(query: ClaudeQueryLike): Promise<string | undefined> {
+  if (typeof query.getSettings !== "function") return undefined;
+  try {
+    const settings = await raceWithTimeout(
+      query.getSettings(),
+      CLAUDE_SETTINGS_TIMEOUT_MS,
+      "Claude settings lookup timed out.",
+    );
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)) return undefined;
+    const applied = (settings as Json).applied;
+    if (!applied || typeof applied !== "object" || Array.isArray(applied)) return undefined;
+    const model = (applied as Json).model;
+    return typeof model === "string" && model.trim() ? model.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function normalizeClaudeModels(
+  models: ClaudeSupportedModel[],
+  appliedModel?: string,
+): ExternalModelOption[] {
+  const valid = models.filter((row) => {
+    if (!row || row.disabled === true) return false;
+    return Boolean(String(row.value ?? row.name ?? "").trim());
+  });
+
+  const defaultRow = valid.find((row) => String(row.value ?? "").trim() === "default");
+  const defaultResolved =
+    typeof defaultRow?.resolvedModel === "string" && defaultRow.resolvedModel.trim()
+      ? defaultRow.resolvedModel.trim()
+      : undefined;
+  const defaultTarget = (appliedModel?.trim() || undefined) ?? defaultResolved;
+
+  type Candidate = {
+    option: ExternalModelOption;
+    resolvedModel?: string;
+  };
+
+  const candidates: Candidate[] = [];
+  const seenIds = new Set<string>();
+  const claimedResolved = new Set<string>();
+
+  const concreteRows: ClaudeSupportedModel[] = [];
+  const aliasRows: ClaudeSupportedModel[] = [];
+
+  for (const row of valid) {
+    const value = String(row.value ?? row.name ?? "").trim();
+    if (value === "default") continue;
+    const resolved =
+      typeof row.resolvedModel === "string" && row.resolvedModel.trim()
+        ? row.resolvedModel.trim()
+        : undefined;
+    if (CLAUDE_TIER_ALIASES.has(value) && resolved && resolved !== value) {
+      aliasRows.push(row);
+    } else {
+      concreteRows.push(row);
+    }
+  }
+
+  const pushRow = (row: ClaudeSupportedModel, id: string, resolved?: string) => {
+    if (!id || id === "default" || seenIds.has(id)) return;
+    seenIds.add(id);
+    if (resolved) claimedResolved.add(resolved);
+    const name =
+      typeof row.displayName === "string" && row.displayName.trim()
+        ? row.displayName.trim()
+        : undefined;
+    const detail =
+      typeof row.description === "string" && row.description.trim()
+        ? row.description.trim()
+        : undefined;
+    candidates.push({
+      option: {
+        id,
+        ...(name ? { name } : {}),
+        ...(detail ? { detail } : {}),
+        ...(row.isDefault === true ? { isDefault: true } : {}),
+        ...(row.legacy === true ? { legacy: true } : {}),
+      },
+      ...(resolved ? { resolvedModel: resolved } : {}),
+    });
+  };
+
+  for (const row of concreteRows) {
+    const value = String(row.value ?? row.name ?? "").trim();
+    const resolved =
+      typeof row.resolvedModel === "string" && row.resolvedModel.trim()
+        ? row.resolvedModel.trim()
+        : undefined;
+    pushRow(row, value, resolved);
+  }
+
+  for (const row of aliasRows) {
+    const value = String(row.value ?? row.name ?? "").trim();
+    const resolved =
+      typeof row.resolvedModel === "string" && row.resolvedModel.trim()
+        ? row.resolvedModel.trim()
+        : undefined;
+    const canonicalId = resolved ?? value;
+    if (seenIds.has(canonicalId) || (resolved && claimedResolved.has(resolved))) continue;
+    pushRow(row, canonicalId, resolved);
+  }
+
+  if (defaultRow && defaultResolved && !seenIds.has(defaultResolved) && !claimedResolved.has(defaultResolved)) {
+    pushRow(defaultRow, defaultResolved, defaultResolved);
+  }
+
+  if (!defaultTarget) {
+    return candidates.map((entry) => entry.option);
+  }
+
+  const matchedIndex = candidates.findIndex(
+    (entry) => entry.option.id === defaultTarget || entry.resolvedModel === defaultTarget,
+  );
+  if (matchedIndex === -1) {
+    return candidates.map(({ option }) => {
+      const { isDefault: _ignored, ...rest } = option;
+      return rest;
+    });
+  }
+
+  return candidates.map(({ option }, index) => {
+    const { isDefault: _ignored, ...rest } = option;
+    return index === matchedIndex ? { ...rest, isDefault: true } : rest;
+  });
+}
 
 function loadSdkDefault(): Promise<ClaudeSdkModule> {
   // SDK 是 ESM-only；Electron 主进程为 CJS，必须动态 import。
@@ -554,7 +861,7 @@ function claudeQuestions(input: Record<string, unknown>): ExternalAgentQuestion[
 }
 
 async function killGroup(child: ChildProcessWithoutNullStreams | undefined): Promise<void> {
-  if (!child?.pid) return;
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === "win32") {
     await new Promise<void>((resolve) => {
       const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });

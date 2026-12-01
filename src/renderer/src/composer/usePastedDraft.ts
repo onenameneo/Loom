@@ -10,8 +10,11 @@ function readDraft(nodeId: string, value: string): PastedDraft {
 
 export function usePastedDraft(nodeId: string, value: string, onChange: (value: string) => void) {
   const [snapshot, setSnapshot] = useState(() => ({ nodeId, value, draft: readDraft(nodeId, value) }));
-  const current = useRef({ nodeId, value });
-  current.current = { nodeId, value };
+  const current = useRef({ nodeId, value, generation: 0, revision: 0 });
+  if (current.current.nodeId !== nodeId) current.current.generation++;
+  current.current = { ...current.current, nodeId, value };
+  const submission = useRef<{ token: number; nodeId: string; generation: number; revision: number } | null>(null);
+  const submissionToken = useRef(0);
   const history = useRef<{ active: boolean; past: PastedDraft[]; future: PastedDraft[] }>({ active: false, past: [], future: [] });
   const draft = snapshot.nodeId === nodeId && snapshot.value === value ? snapshot.draft : readDraft(nodeId, value);
 
@@ -26,6 +29,7 @@ export function usePastedDraft(nodeId: string, value: string, onChange: (value: 
   }, [draft, nodeId, snapshot.nodeId, snapshot.value, value]);
 
   function commit(next: PastedDraft, record = true) {
+    current.current.revision++;
     if (record && (history.current.active || draft.fragments.length || next.fragments.length)) {
       history.current.active = true;
       history.current.past.push(draft);
@@ -63,8 +67,19 @@ export function usePastedDraft(nodeId: string, value: string, onChange: (value: 
     changeFragment: (id: string, text: string) => commit({ ...draft, fragments: draft.fragments.map((f) => f.id === id ? { ...f, text } : f) }),
     removeFragment: (id: string) => commit({ ...draft, fragments: draft.fragments.filter((f) => f.id !== id) }),
     handleHistory,
-    restoreAfterFailure: (submitted: PastedDraft) => {
-      if (current.current.nodeId === nodeId && (!current.current.value || current.current.value === fullDraft(submitted).trim())) commit(submitted, false);
+    // 只让本次提交在会话未切换、草稿未被新编辑取代时回滚。
+    beginSubmit: () => {
+      const token = ++submissionToken.current;
+      submission.current = { token, nodeId, generation: current.current.generation, revision: current.current.revision };
+      return (restore: boolean) => {
+        const pending = submission.current;
+        submission.current = null;
+        if (!pending || pending.token !== token || pending.nodeId !== nodeId
+          || pending.generation !== current.current.generation || pending.revision !== current.current.revision) return false;
+        if (current.current.value && current.current.value !== fullDraft(draft).trim()) return false;
+        if (restore) commit(draft, false);
+        return true;
+      };
     },
   };
 }

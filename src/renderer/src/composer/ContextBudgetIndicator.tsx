@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Popover } from "radix-ui";
+import type { ExternalContextUsage } from "../../../common/externalAgents";
 import type { NodeBudget } from "../env";
 import { composerBudgetState } from "./contextBudget";
 import { useI18n } from "../i18n/I18nProvider";
@@ -20,20 +21,27 @@ function statusText(status: ReturnType<typeof composerBudgetState>["status"], t:
 
 export function ContextBudgetIndicator({
   budget,
+  reportedUsage,
   onCompact,
   compactBusy = false,
 }: {
   budget?: NodeBudget | null;
-  onCompact: () => void | Promise<void>;
+  reportedUsage?: ExternalContextUsage | null;
+  onCompact?: () => void | Promise<void>;
   compactBusy?: boolean;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [open, setOpen] = useState(false);
   const state = composerBudgetState(budget);
-  const label = state.percent === null ? t("composer.contextUnavailable") : `${state.percent}%`;
-  const title = `${statusText(state.status, t)} · ${state.source ?? "estimated"}`;
+  const percent = reportedUsage ? Math.round(reportedUsage.usedTokens / reportedUsage.windowTokens * 100) : state.percent;
+  const label = percent === null ? (reportedUsage === null ? "—" : t("composer.contextUnavailable")) : `${percent}%`;
+  const title = reportedUsage === null
+    ? t("composer.contextUnavailable")
+    : reportedUsage ? t("composer.reportedContext") : `${statusText(state.status, t)} · ${state.source ?? "estimated"}`;
+  const status = reportedUsage ? "normal" : state.status;
+  const progress = reportedUsage ? Math.min(1, reportedUsage.usedTokens / reportedUsage.windowTokens) : state.progress;
   const circumference = 2 * Math.PI * 10;
-  const dashOffset = circumference * (1 - state.progress);
+  const dashOffset = circumference * (1 - progress);
   const canCompact = budget?.status === "needs-compaction" && !compactBusy;
   const modelLabel = budget?.model ? `${budget.model.providerId}/${budget.model.modelId}` : t("composer.unresolvedModel");
 
@@ -42,7 +50,7 @@ export function ContextBudgetIndicator({
       <Popover.Trigger asChild>
         <button
           type="button"
-          className={`context-budget-indicator is-${state.status}`}
+          className={`context-budget-indicator is-${status}`}
           aria-label={`${label}, ${title}, ${t("composer.viewBudget")}`}
           title={`${title} · ${t("composer.viewBudget")}`}
           aria-haspopup="dialog"
@@ -68,9 +76,18 @@ export function ContextBudgetIndicator({
           side="top"
           align="end"
           sideOffset={8}
+          collisionPadding={8}
           onOpenAutoFocus={(event) => event.preventDefault()}
         >
-          <div className="context-budget-popover__title">{t("composer.currentContext")}</div>
+          <div className="context-budget-popover__title">{reportedUsage !== undefined ? title : t("composer.currentContext")}</div>
+          {reportedUsage === null ? (
+            <div className="context-budget-popover__diagnostic">{t("composer.reportedContextPending")}</div>
+          ) : reportedUsage ? (
+            <dl className="context-budget-popover__grid">
+              <dt>{t("composer.contextUsed")}</dt><dd>{reportedUsage.usedTokens.toLocaleString(locale)} tok · {label}</dd>
+              <dt>{t("composer.contextWindow")}</dt><dd>{reportedUsage.windowTokens.toLocaleString(locale)} tok</dd>
+            </dl>
+          ) : <>
           <div className="context-budget-popover__status" data-status={state.status}>
             <span>{statusText(state.status, t)}</span>
             <small>{state.source ?? "estimated"}</small>
@@ -104,11 +121,12 @@ export function ContextBudgetIndicator({
             </div>
           ) : null}
           {canCompact && (
-            <button type="button" className="context-budget-popover__compact" onClick={() => void onCompact()}>
+            <button type="button" className="context-budget-popover__compact" onClick={() => void onCompact?.()}>
               {t("composer.compactContext")}
             </button>
           )}
           {compactBusy && <div className="context-budget-popover__diagnostic">{t("composer.compacting")}</div>}
+          </>}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

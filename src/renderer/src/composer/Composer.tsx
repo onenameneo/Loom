@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type ClipboardEvent } from "react";
-import { BookOpen, Brain, ChevronDown, FileText, Folder, FolderOpen, Maximize2, Square, X } from "lucide-react";
-import { Popover, Slider } from "radix-ui";
+import { BookOpen, FileText, Folder, FolderOpen, Maximize2, Square, X } from "lucide-react";
+import { Popover } from "radix-ui";
+import type { ExternalContextUsage } from "../../../common/externalAgents";
 import type { FileCandidate, FileMentionRef } from "../../../common/fileMentions";
+import { EXTERNAL_IMAGE_MIMES } from "../../../common/externalPrompt";
 import type { SelectionContextNote } from "../../../common/selectionContext";
 import type { ModelListItem, SkillEffectiveDto, ThinkingLevel } from "../env";
 import { IconSend } from "../icons";
 import type { CmdCtx } from "./commands";
 import { CommandMenu } from "./CommandMenu";
+import { ModelSwitcher, type ModelSwitcherOption } from "./ModelSwitcher";
 import { SlashPalette, type SlashPaletteHandle } from "./SlashPalette";
 import { findFileMentionTrigger } from "./fileMentionParser";
 import { ContextBudgetIndicator } from "./ContextBudgetIndicator";
@@ -35,6 +38,9 @@ export function Composer({
   nodeId,
   value,
   onChange,
+  images: controlledImages,
+  onImagesChange,
+  onImagesSelected,
   busy,
   stopPending = false,
   placeholder,
@@ -43,7 +49,17 @@ export function Composer({
   thinkingLevel,
   telemetryLine,
   activeSkills,
+  externalModelOptions,
+  showModelSwitcher = true,
+  allowImages = true,
+  pendingModel,
+  modelPending = false,
+  modelsLoading = false,
+  modelSwitcherDisabled,
+  onRefreshModels,
+  modelFooterHint,
   topAccessory,
+  reportedContextUsage,
   onSubmit,
   onStop,
   onOpenPersona,
@@ -63,6 +79,9 @@ export function Composer({
   mode?: "canvas" | "external";
   value: string;
   onChange: (value: string) => void;
+  images?: ComposerImage[];
+  onImagesChange?: (next: ComposerImage[] | ((current: ComposerImage[]) => ComposerImage[])) => void;
+  onImagesSelected?: (files: File[]) => void;
   busy: boolean;
   stopPending?: boolean;
   placeholder: string;
@@ -71,7 +90,17 @@ export function Composer({
   thinkingLevel?: ThinkingLevel;
   telemetryLine?: ReactNode;
   activeSkills?: SkillEffectiveDto[];
+  externalModelOptions?: ModelSwitcherOption[];
+  showModelSwitcher?: boolean;
+  allowImages?: boolean;
+  pendingModel?: string;
+  modelPending?: boolean;
+  modelsLoading?: boolean;
+  modelSwitcherDisabled?: boolean;
+  onRefreshModels?: () => void;
+  modelFooterHint?: string;
   topAccessory?: ReactNode;
+  reportedContextUsage?: ExternalContextUsage | null;
   onSubmit: (text: string, images: ComposerImage[], skillIds: string[], mentions: FileMentionRef[], selectionNotes?: SelectionContextNote[]) => void | Promise<ComposerSubmitResult>;
   onStop: () => void;
   onOpenPersona: () => void;
@@ -124,13 +153,15 @@ export function Composer({
   const [fileCandidatesUnavailable, setFileCandidatesUnavailable] = useState(false);
   const [fileCandidateActive, setFileCandidateActive] = useState(0);
   const [fileMentionDismissed, setFileMentionDismissed] = useState(false);
-  const [images, setImages] = useState<ComposerImage[]>([]);
-  const [modelOptions, setModelOptions] = useState<ModelListItem[]>([]);
+  const [internalImages, setInternalImages] = useState<ComposerImage[]>([]);
+  const images = controlledImages ?? internalImages;
+  function setImages(next: ComposerImage[] | ((current: ComposerImage[]) => ComposerImage[])) {
+    if (onImagesChange) onImagesChange(next);
+    else setInternalImages(next);
+  }
+  const [canvasModelOptions, setCanvasModelOptions] = useState<ModelListItem[]>([]);
+  const modelOptions: ModelSwitcherOption[] = external ? (externalModelOptions ?? []) : canvasModelOptions;
   const composingRef = useRef(false);
-  const [modelOpen, setModelOpen] = useState(false);
-  const [modelActive, setModelActive] = useState(0);
-  const modelRootRef = useRef<HTMLDivElement>(null);
-  const modelMenuRef = useRef<HTMLDivElement>(null);
   const fileMentionListId = useId();
   const [isComposing, setIsComposing] = useState(false);
   const fileMentionTrigger = useMemo(() => findFileMentionTrigger(visibleValue, cursorPosition), [cursorPosition, visibleValue]);
@@ -200,7 +231,7 @@ export function Composer({
     if (external || !slashOpen || !visibleValue.startsWith("/model")) return;
     let alive = true;
     window.api?.canvas.models().then((items) => {
-      if (alive) setModelOptions(items);
+      if (alive) setCanvasModelOptions(items);
     });
     return () => {
       alive = false;
@@ -218,30 +249,22 @@ export function Composer({
     if (external) return;
     let alive = true;
     window.api?.canvas.models().then((items) => {
-      if (alive) setModelOptions(items);
+      if (alive) setCanvasModelOptions(items);
     });
     return () => {
       alive = false;
     };
   }, [external]);
 
-  useEffect(() => {
-    if (!modelOpen) return;
-    requestAnimationFrame(() => {
-      modelMenuRef.current?.focus();
-    });
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (!modelRootRef.current?.contains(target)) setModelOpen(false);
-    };
-    window.addEventListener("pointerdown", onPointerDown);
-    return () => window.removeEventListener("pointerdown", onPointerDown);
-  }, [modelOpen]);
-
   async function onFiles(files: FileList | null) {
     if (!files?.length) return;
+    const selected = Array.from(files);
+    if (external && onImagesSelected) {
+      onImagesSelected(selected);
+      return;
+    }
     const next = await Promise.all(
-      Array.from(files).map(
+      selected.map(
         (file) =>
           new Promise<ComposerImage>((resolve, reject) => {
             const reader = new FileReader();
@@ -268,9 +291,14 @@ export function Composer({
           if (file) files.push(file);
         }
       }
-      if (files.length > 0 && external) {
+      if (files.length > 0) {
         event.preventDefault();
-        return;
+        if (!allowImages) return;
+        if (external && onImagesSelected) {
+          onImagesSelected(files);
+          return;
+        }
+        if (external) return;
       }
       if (files.length === 0) {
         const text = event.clipboardData.getData("text/plain");
@@ -292,7 +320,7 @@ export function Composer({
         onFiles(files as unknown as FileList);
       }
     },
-    [onFiles, pastedDraft],
+    [allowImages, external, onFiles, onImagesSelected, pastedDraft],
   );
 
   function selectModel(model: ModelListItem) {
@@ -301,9 +329,9 @@ export function Composer({
   }
 
   const currentModel = useMemo(() => {
-    if (!model) return undefined;
-    return modelOptions.find((item) => item.id === model || `${item.providerId ?? ""}/${item.modelId ?? ""}` === model);
-  }, [model, modelOptions]);
+    if (!model || external) return undefined;
+    return canvasModelOptions.find((item) => item.id === model || `${item.providerId ?? ""}/${item.modelId ?? ""}` === model);
+  }, [canvasModelOptions, external, model]);
 
   const thinkingOptions = useMemo<ThinkingLevel[]>(() => {
     const configured = currentModel?.capabilities?.thinkingLevels?.filter((level): level is ThinkingLevel =>
@@ -315,10 +343,6 @@ export function Composer({
   }, [currentModel]);
 
   const defaultLevel = thinkingOptions.find((level) => level !== "off") ?? "off";
-  const effectiveThinkingLevel = thinkingLevel && thinkingOptions.includes(thinkingLevel) ? thinkingLevel : defaultLevel;
-  const thinkingDisabled = thinkingOptions.length <= 1;
-  const modelLabel = model ?? t("composer.noModels");
-  const thinkingActiveIndex = Math.max(0, thinkingOptions.indexOf(effectiveThinkingLevel));
 
   function selectThinkingLevel(level: ThinkingLevel) {
     onSetThinkingLevel(level);
@@ -338,23 +362,18 @@ export function Composer({
     !external,
   );
 
-  function selectThinkingIndex(index: number) {
-    const level = thinkingOptions[index];
-    if (level) selectThinkingLevel(level);
-  }
-
   useEffect(() => {
     if (currentModel && thinkingLevel === undefined && defaultLevel !== "off") onSetThinkingLevel(defaultLevel);
   }, [currentModel, defaultLevel, onSetThinkingLevel, thinkingLevel]);
 
   function submit() {
     const text = value.trim();
-    if (external && !text) return;
+    if (external && !text && images.length === 0) return;
     if (busy || (!text && images.length === 0 && mentions.length === 0 && selectionNotes.length === 0)) return;
     const submittedImages = images;
     const submittedMentions = mentions;
     const submittedSelectionNotes = selectionNotes;
-    const submittedDraft = pastedDraft.draft;
+    const restoreDraft = pastedDraft.beginSubmit();
     const result = submittedSelectionNotes.length > 0
       ? onSubmit(text, submittedImages, (activeSkills ?? []).map((skill) => skill.id), submittedMentions, submittedSelectionNotes)
       : onSubmit(text, submittedImages, (activeSkills ?? []).map((skill) => skill.id), submittedMentions);
@@ -364,10 +383,12 @@ export function Composer({
     setSlashOpen(false);
     if (result && typeof (result as Promise<ComposerSubmitResult>).then === "function") {
       const restoreSubmission = () => {
-        setImages(submittedImages);
-        setMentions(submittedMentions);
-        onSelectionNotesChange(submittedSelectionNotes);
-        pastedDraft.restoreAfterFailure(submittedDraft);
+        const restored = restoreDraft(true);
+        if (!external) setImages(submittedImages);
+        if (restored || !external) {
+          setMentions(submittedMentions);
+          onSelectionNotesChange(submittedSelectionNotes);
+        }
       };
       void (result as Promise<ComposerSubmitResult>).then((response) => {
         if (response && !response.ok) {
@@ -432,7 +453,7 @@ export function Composer({
   }
 
   return (
-    <div className="composer-wrap nodrag flex w-full flex-col gap-loom-1 box-border">
+    <div className={`composer-wrap nodrag flex w-full flex-col gap-loom-1 box-border${external ? " composer-wrap--external" : ""}`}>
       {topAccessory}
       <div className="composer-box relative flex w-full flex-col gap-loom-1 box-border rounded-loom-lg border border-loom-border bg-loom-surface px-3 py-loom-1 shadow-loom-composer focus-within:border-loom-accent focus-within:shadow-[0_0_0_1px_var(--accent-soft),var(--shadow-composer)]">
         {!external && <SlashPalette
@@ -443,7 +464,7 @@ export function Composer({
             setCommandError(null);
           }}
           ctx={ctx}
-          modelOptions={modelOptions}
+          modelOptions={canvasModelOptions}
           onClose={() => setSlashOpen(false)}
           onNoMatch={() => {
             setSlashOpen(false);
@@ -481,7 +502,7 @@ export function Composer({
             {images.map((image, index) => (
               <span className="composer-image" key={`${image.mimeType}-${index}`}>
                 <img src={`data:${image.mimeType};base64,${image.data}`} alt="" />
-                <button type="button" title={t("composer.removeImage")} onClick={() => setImages((items) => items.filter((_, i) => i !== index))}>
+                <button type="button" aria-label={t("composer.removeImage")} title={t("composer.removeImage")} onClick={() => setImages((items) => items.filter((_, i) => i !== index))}>
                   <X size={12} />
                 </button>
               </span>
@@ -667,109 +688,50 @@ export function Composer({
           accessory={!editingFragment ? <PastedTextCards fragments={pastedDraft.draft.fragments} disabled={busy} onEdit={openEditor} onRemove={pastedDraft.removeFragment} /> : undefined}
         />
         <div className="composer-bar flex min-w-0 items-center gap-loom-2">
-          <input
-            ref={fileRef}
-            className="composer-file"
-            type="file"
-            accept="image/*"
-            multiple
-            onChange={(event) => {
-              void onFiles(event.target.files);
-              event.target.value = "";
-            }}
-          />
-          {!external && <CommandMenu ctx={ctx} />}
-          {!external && <div className="model-switcher-root nodrag" ref={modelRootRef}>
-            <button
-              type="button"
-              className={`model-switcher ${modelOpen ? "is-open" : ""}`}
-              title={`${modelLabel} · ${effectiveThinkingLevel}`}
-              aria-label={`${modelLabel} · ${effectiveThinkingLevel}`}
-              aria-haspopup="menu"
-              aria-expanded={modelOpen}
-              onClick={() => {
-                setModelActive(0);
-                setModelOpen((v) => !v);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  setModelActive(0);
-                  setModelOpen(true);
-                }
-              }}
-            >
-              <span className="model-switcher__label">{modelLabel}</span>
-              <span className="model-switcher__thinking">{effectiveThinkingLevel}</span>
-              <ChevronDown size={13} />
-            </button>
-            {modelOpen && (
-              <div
-                ref={modelMenuRef}
-                className="composer-popover model-switcher-menu"
-                role="menu"
-                tabIndex={-1}
-                onKeyDown={(event) => {
-                  if (event.key === "ArrowDown") {
-                    event.preventDefault();
-                    setModelActive((i) => (i + 1) % modelOptions.length);
-                  } else if (event.key === "ArrowUp") {
-                    event.preventDefault();
-                    setModelActive((i) => (i - 1 + modelOptions.length) % modelOptions.length);
-                  } else if (event.key === "Enter") {
-                    event.preventDefault();
-                    const item = modelOptions[modelActive];
-                    if (item) selectModel(item);
-                  } else if (event.key === "Escape") {
-                    event.preventDefault();
-                    setModelOpen(false);
-                  }
+          {allowImages && (
+            <>
+              <input
+                ref={fileRef}
+                className="composer-file"
+                type="file"
+                accept={external ? EXTERNAL_IMAGE_MIMES.join(",") : "image/*"}
+                multiple
+                onChange={(event) => {
+                  void onFiles(event.target.files);
+                  event.target.value = "";
                 }}
-              >
-                <div className="model-switcher-list nowheel" role="group" aria-label="Models">
-                  {modelOptions.length === 0 && <div className="cmd-empty">{t("composer.noModels")}</div>}
-                  {modelOptions.map((item, index) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="menuitem"
-                      className={`cmd-row ${index === modelActive ? "is-active" : ""}`}
-                      onMouseEnter={() => setModelActive(index)}
-                      onClick={() => selectModel(item)}
-                    >
-                      <span>{item.name || item.id}</span>
-                      <small>{item.providerId ?? ""}</small>
-                    </button>
-                  ))}
-                </div>
-                <div className="model-switcher-thinking" role="group" aria-label="Thinking">
-                  <div className="model-switcher-thinking-label">
-                    <Brain size={15} />
-                    <span>Thinking</span>
-                    <small>({effectiveThinkingLevel})</small>
-                  </div>
-                  <div className="model-switcher-thinking-slider-shell">
-                    <Slider.Root
-                      className="model-switcher-thinking-slider"
-                      aria-label="Thinking level"
-                      min={0}
-                      max={Math.max(1, thinkingOptions.length - 1)}
-                      step={1}
-                      value={[thinkingActiveIndex]}
-                      disabled={thinkingDisabled}
-                      onValueChange={([next]) => selectThinkingIndex(next ?? 0)}
-                    >
-                      <Slider.Track className="model-switcher-thinking-slider-track">
-                        <Slider.Range className="model-switcher-thinking-slider-range" />
-                      </Slider.Track>
-                      <Slider.Thumb className="model-switcher-thinking-slider-thumb" title={`Thinking ${effectiveThinkingLevel}`} />
-                    </Slider.Root>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>}
-          {!external && <ContextBudgetIndicator budget={budget} onCompact={onCompact} compactBusy={busy} />}
+              />
+              <CommandMenu ctx={ctx} />
+            </>
+          )}
+          {showModelSwitcher && (
+            <ModelSwitcher
+              model={model}
+              pendingModel={pendingModel}
+              options={modelOptions}
+              onSelect={(id) => {
+                if (external) {
+                  onSetModel(id);
+                  return;
+                }
+                const item = canvasModelOptions.find((candidate) => candidate.id === id);
+                if (item) selectModel(item);
+              }}
+              thinkingLevel={thinkingLevel}
+              thinkingOptions={thinkingOptions}
+              onSelectThinking={selectThinkingLevel}
+              showThinking={!external}
+              preferOptionName={external}
+              loading={modelsLoading}
+              pending={modelPending}
+              onRefresh={onRefreshModels}
+              footerHint={modelFooterHint}
+              disabled={modelSwitcherDisabled ?? busy}
+            />
+          )}
+          {external
+            ? reportedContextUsage !== undefined && <ContextBudgetIndicator key={nodeId} reportedUsage={reportedContextUsage} />
+            : <ContextBudgetIndicator budget={budget} onCompact={onCompact} compactBusy={busy} />}
           <button
             type="button"
             className={`round-send ${busy ? "is-stop" : ""}`}

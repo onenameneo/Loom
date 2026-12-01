@@ -435,6 +435,64 @@ body {
   font-size: 12.5px;
   cursor: pointer;
 }
+.sb-workstation-project { position: relative; }
+.sb-project.sb-project--workstation {
+  padding-right: 48px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+.sb-project--workstation:hover,
+.sb-project--workstation[data-state="open"] {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--text);
+}
+.sb-project--workstation[data-state="open"] { font-weight: 600; }
+.sb-workstation-project__chevron {
+  flex: none;
+  transition: transform 220ms var(--panel-motion-curve);
+}
+.sb-project--workstation[data-state="open"] .sb-workstation-project__chevron { transform: rotate(90deg); }
+.sb-workstation-project__actions {
+  position: absolute;
+  top: 0;
+  right: var(--s1);
+  display: grid;
+  place-items: center;
+  height: 38px;
+  opacity: 0;
+}
+.sb-project--workstation:hover + .sb-workstation-project__actions,
+.sb-workstation-project__actions:hover,
+.sb-workstation-project__actions:focus-within,
+.sb-workstation-project__actions:has([data-state="open"]) { opacity: 1; }
+.sb-workstation-project__content .sb-collapse.open > .sb-collapse-inner { overflow: hidden; }
+.sb-workstation-project__sessions {
+  margin: var(--s1) 0 var(--s2) var(--s4);
+  padding-inline-start: var(--s1);
+  border-inline-start: 1px solid var(--border-strong);
+}
+.sb-workstation-project__sessions .sb-agent-session[aria-current="true"] {
+  background: var(--accent-soft);
+}
+.sb-workstation-project__sessions .sb-agent-session[aria-current="true"] .sb-agent-name {
+  font-weight: 600;
+}
+.sb-workstation-project__sessions .sb-agent-session:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.sb-project-icon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.sb-project-icon__dot {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  box-shadow: 0 0 0 2px var(--bg);
+}
 .sb-project-chev {
   flex: none;
   width: 15px;
@@ -3283,7 +3341,8 @@ button.activity-session-card {
   white-space: pre-wrap;
 }
 @media (prefers-reduced-motion: reduce) {
-  .sb-collapse {
+  .sb-collapse,
+  .sb-workstation-project__chevron {
     transition: none;
   }
   .trace-disclosure__trigger svg,

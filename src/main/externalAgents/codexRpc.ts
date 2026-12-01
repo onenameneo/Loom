@@ -8,8 +8,13 @@ export interface CodexRpcHandlers {
   onExit(message: string): void;
 }
 
+export interface CodexRpcRequestOptions {
+  timeoutMs?: number;
+  fatalOnTimeout?: boolean;
+}
+
 export interface CodexRpc {
-  request(method: string, params?: Json): Promise<Json>;
+  request(method: string, params?: Json, options?: CodexRpcRequestOptions): Promise<Json>;
   notify(method: string, params?: Json): void;
   close(): void;
 }
@@ -21,11 +26,15 @@ export function createCodexRpc(child: ChildProcessWithoutNullStreams, handlers: 
   let seq = 0;
   let buffer = "";
   let closed = false;
-  const pending = new Map<number, { resolve: (value: Json) => void; reject: (error: Error) => void }>();
+  const pending = new Map<number, { resolve: (value: Json) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
   const send = (payload: Json) => {
     if (closed) return;
-    child.stdin.write(`${JSON.stringify(payload)}\n`);
+    try {
+      child.stdin.write(`${JSON.stringify(payload)}\n`, (error) => { if (error) shutdown(error.message); });
+    } catch (error) {
+      shutdown(String((error as Error)?.message ?? error));
+    }
   };
 
   const respond = (id: number | string, result: unknown) => send({ id, result });
@@ -39,6 +48,7 @@ export function createCodexRpc(child: ChildProcessWithoutNullStreams, handlers: 
     } catch {
       return;
     }
+    if (!message || typeof message !== "object") return;
     const id = message.id;
     const method = message.method;
     if (typeof method === "string") {
@@ -57,6 +67,7 @@ export function createCodexRpc(child: ChildProcessWithoutNullStreams, handlers: 
       const entry = pending.get(id);
       if (!entry) return;
       pending.delete(id);
+      clearTimeout(entry.timer);
       if (message.error && typeof message.error === "object") {
         const error = message.error as { message?: unknown };
         entry.reject(new Error(typeof error.message === "string" ? error.message : "Codex request failed."));
@@ -68,10 +79,11 @@ export function createCodexRpc(child: ChildProcessWithoutNullStreams, handlers: 
 
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
+    if (closed) return;
     buffer += chunk;
     if (buffer.length > MAX_LINE_BYTES) {
       buffer = "";
-      handlers.onExit("Codex app-server sent an oversized message.");
+      shutdown("Codex app-server sent an oversized message.");
       return;
     }
     let index = buffer.indexOf("\n");
@@ -86,21 +98,39 @@ export function createCodexRpc(child: ChildProcessWithoutNullStreams, handlers: 
   const shutdown = (message: string) => {
     if (closed) return;
     closed = true;
-    for (const entry of pending.values()) entry.reject(new Error(message));
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(message));
+    }
     pending.clear();
     handlers.onExit(message);
   };
 
+  child.stdin.on("error", (error) => shutdown(error.message));
+  child.stdout.on("error", (error) => shutdown(error.message));
+  child.stdout.once("end", () => shutdown("Codex app-server closed its output stream."));
   child.once("exit", (code, signal) => shutdown(`Codex app-server exited (${signal ?? code ?? "unknown"}).`));
   child.once("error", (error) => shutdown(String(error?.message ?? error)));
 
   return {
-    request(method, params) {
+    request(method, params, options) {
       if (closed) return Promise.reject(new Error("Codex app-server is not running."));
       const id = ++seq;
-      send({ id, method, params });
+      const timeoutMs = options?.timeoutMs ?? 30_000;
+      const fatalOnTimeout = options?.fatalOnTimeout ?? true;
       return new Promise<Json>((resolve, reject) => {
-        pending.set(id, { resolve, reject });
+        // Bounds the RPC acknowledgement, never the duration of a model turn or user approval.
+        const timer = setTimeout(() => {
+          const message = `Codex app-server timed out waiting for ${method}.`;
+          if (fatalOnTimeout) {
+            shutdown(message);
+            return;
+          }
+          if (!pending.delete(id)) return;
+          reject(new Error(message));
+        }, timeoutMs);
+        pending.set(id, { resolve, reject, timer });
+        send({ id, method, params });
       });
     },
     notify(method, params) {

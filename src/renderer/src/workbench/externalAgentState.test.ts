@@ -23,10 +23,28 @@ const session: ExternalAgentSessionDto = {
     subagents: true,
     usage: true,
     plan: true,
+    modelSwitch: "live",
+    images: true,
   },
 };
 
 describe("externalAgentState", () => {
+  it("retains only the latest composer snapshots after trimming chat history", () => {
+    let state = initialExternalAgentState([session]);
+    state = applyExternalEvent(state, { type: "plan", sessionId: "s1", planId: "first", steps: [] });
+    state = applyExternalEvent(state, { type: "plan", sessionId: "s1", planId: "second", steps: [] });
+    state = applyExternalEvent(state, { type: "context_usage", sessionId: "s1", usage: { usedTokens: 6, windowTokens: 100 } });
+    expect(state.sessions[0]).toEqual(session);
+    for (let index = 0; index < 350; index++) {
+      state = applyExternalEvent(state, { type: "user_message", sessionId: "s1", text: String(index) });
+    }
+    expect(state.events.s1).toHaveLength(300);
+    expect(state.events.s1.filter((event) => event.type === "plan")).toEqual([
+      { type: "plan", sessionId: "s1", planId: "second", steps: [] },
+    ]);
+    expect(state.events.s1.some((event) => event.type === "context_usage")).toBe(true);
+  });
+
   it("coalesces consecutive assistant deltas", () => {
     let state = initialExternalAgentState([session]);
     state = applyExternalEvent(state, { type: "assistant_delta", sessionId: "s1", text: "he" });

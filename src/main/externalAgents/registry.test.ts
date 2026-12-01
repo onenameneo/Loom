@@ -18,6 +18,8 @@ const capabilities: ExternalAgentCapabilities = {
   subagents: false,
   usage: false,
   plan: false,
+  modelSwitch: "live",
+  images: true,
 };
 
 class FakeDriver implements AgentProtocolDriver {
@@ -39,8 +41,9 @@ class FakeDriver implements AgentProtocolDriver {
       tool: this.tool,
       nativeSessionId: input.resume ?? `native-${this.records.size + 1}`,
       cwd: input.cwd,
-      source: "loom",
-      projectCwd: input.cwd,
+      ...(input.title ? { title: input.title } : {}),
+      source: input.source ?? "loom",
+      projectCwd: input.projectCwd ?? input.cwd,
       status: "ready",
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -53,6 +56,10 @@ class FakeDriver implements AgentProtocolDriver {
   async prompt(session: ExternalAgentSessionRecord, text: string): Promise<void> {
     this.calls.push(`prompt:${text}`);
     this.emit({ type: "assistant_delta", sessionId: session.id, text: `echo:${text}` });
+  }
+
+  async setModel(_session: ExternalAgentSessionRecord, model: string): Promise<void> {
+    this.calls.push(`setModel:${model}`);
   }
 
   async cancel(session: ExternalAgentSessionRecord): Promise<void> {
@@ -272,6 +279,180 @@ describe("ExternalAgentRegistry", () => {
     const session = registry.get(opened.session.id);
     expect(session).toMatchObject({ source: "history", title: "History", nativeSessionId: "native-h" });
     expect(driver.calls.some((call) => call === "prompt:continue")).toBe(true);
+  });
+
+  it("serializes prompt submission and resumes a disconnected session", async () => {
+    const persisted = new Map<string, ExternalAgentSessionRecord>();
+    let registry!: ExternalAgentRegistry;
+    const driver = new FakeDriver((event) => registry.handleDriverEvent(event));
+    registry = new ExternalAgentRegistry(fakeStore(persisted), [driver]);
+    const session = await registry.start("codex", { cwd: "/tmp/project" });
+    registry.handleDriverEvent({
+      type: "error",
+      sessionId: session.id,
+      message: "connection lost",
+      disconnected: true,
+    });
+    expect(registry.get(session.id)?.status).toBe("stopped");
+
+    let release!: () => void;
+    const attempt = driver.start.bind(driver);
+    driver.start = async (input) => {
+      const record = await attempt(input);
+      await new Promise<void>((resolve) => { release = resolve; });
+      return record;
+    };
+    const first = registry.prompt(session.id, "first");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await expect(registry.prompt(session.id, "second")).rejects.toThrow(/already being submitted/);
+    release();
+    await first;
+    expect(driver.calls.filter((call) => call === "prompt:first")).toHaveLength(1);
+    expect(driver.calls.filter((call) => call === "prompt:second")).toEqual([]);
+  });
+
+  it("keeps the first turn and title when Claude reports its native ID", async () => {
+    const driver = new FakeDriver((event) => registry.handleDriverEvent(event), "claude");
+    const registry: ExternalAgentRegistry = new ExternalAgentRegistry(fakeStore(), [driver]);
+    const ready = await registry.start("claude", { cwd: "/tmp" });
+    await registry.prompt(ready.id, "Describe the image");
+    registry.handleDriverEvent({ type: "session", session: { ...ready, nativeSessionId: "confirmed" } });
+    expect(registry.get(ready.id)).toMatchObject({ nativeSessionId: "confirmed", status: "thinking", title: "Describe the image" });
+  });
+
+  it("does not resurrect a connection that closed before start resolved", async () => {
+    const driver = new FakeDriver((event) => registry.handleDriverEvent(event));
+    const registry: ExternalAgentRegistry = new ExternalAgentRegistry(fakeStore(), [driver]);
+    const start = driver.start.bind(driver);
+    driver.start = async (input) => {
+      const record = await start(input);
+      registry.handleDriverEvent({ type: "error", sessionId: record.id, disconnected: true, message: "closed" });
+      return record;
+    };
+    const session = await registry.start("codex", { cwd: "/tmp" });
+    expect(session.status).toBe("stopped");
+    await expect(registry.prompt(session.id, "resume")).rejects.toThrow(/disconnected/);
+    expect(registry.get(session.id)?.status).toBe("stopped");
+    expect(driver.calls).toEqual([]);
+  });
+
+  it("updates and persists a stopped session's model without requiring a live driver", async () => {
+    const persisted = new Map<string, ExternalAgentSessionRecord>();
+    let registry!: ExternalAgentRegistry;
+    const driver = new FakeDriver((event) => registry.handleDriverEvent(event));
+    registry = new ExternalAgentRegistry(fakeStore(persisted), [driver]);
+    const session = await registry.start("codex", { cwd: "/tmp/project" });
+    await registry.stop(session.id);
+    driver.calls.length = 0;
+
+    await registry.setModel(session.id, "gpt-next");
+
+    expect(registry.get(session.id)?.model).toBe("gpt-next");
+    expect(registry.get(session.id)?.modelSource).toBe("selected");
+    expect(persisted.get(session.id)?.model).toBe("gpt-next");
+    expect(driver.calls).toEqual([]);
+
+    const resumeInputs: ExternalAgentStartInput[] = [];
+    const origStart = driver.start.bind(driver);
+    driver.start = async (input) => {
+      resumeInputs.push(input);
+      return origStart(input);
+    };
+    await registry.prompt(session.id, "resume with new model");
+    expect(resumeInputs[0]?.model).toBe("gpt-next");
+  });
+
+  it("serializes rapid setModel calls so an older write cannot overwrite a newer selection", async () => {
+    let registry!: ExternalAgentRegistry;
+    const events: ExternalAgentEvent[] = [];
+    const driver = new FakeDriver((event) => registry.handleDriverEvent(event), "claude");
+    const applied: string[] = [];
+    let releaseFirst!: () => void;
+    driver.setModel = async (_session, model) => {
+      applied.push(model);
+      if (model === "model-a") {
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+    };
+    registry = new ExternalAgentRegistry(fakeStore(), [driver]);
+    registry.subscribe((event) => events.push(event));
+    const session = await registry.start("claude", { cwd: "/tmp/project" });
+
+    const first = registry.setModel(session.id, "model-a");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(applied).toEqual(["model-a"]);
+
+    const second = registry.setModel(session.id, "model-b");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(applied).toEqual(["model-a"]);
+
+    releaseFirst();
+    await Promise.all([first, second]);
+
+    expect(applied).toEqual(["model-a", "model-b"]);
+    expect(registry.get(session.id)?.model).toBe("model-b");
+    const modelUpdates = events
+      .filter((event): event is Extract<ExternalAgentEvent, { type: "session" }> => event.type === "session")
+      .map((event) => event.session.model);
+    expect(modelUpdates).not.toContain("model-a");
+    expect(modelUpdates.at(-1)).toBe("model-b");
+  });
+
+  it("preserves the previous model when driver.setModel fails or times out", async () => {
+    const persisted = new Map<string, ExternalAgentSessionRecord>();
+    let registry!: ExternalAgentRegistry;
+    const driver = new FakeDriver((event) => registry.handleDriverEvent(event), "claude");
+    registry = new ExternalAgentRegistry(fakeStore(persisted), [driver], { modelWriteTimeoutMs: 30 });
+    const session = await registry.start("claude", { cwd: "/tmp/project" });
+    await registry.setModel(session.id, "model-initial");
+
+    driver.setModel = async () => {
+      throw new Error("rejected by cli");
+    };
+    await expect(registry.setModel(session.id, "model-bad")).rejects.toThrow(/rejected by cli/);
+    expect(registry.get(session.id)?.model).toBe("model-initial");
+    expect(persisted.get(session.id)?.model).toBe("model-initial");
+
+    driver.setModel = async () => new Promise<void>(() => {});
+    await expect(registry.setModel(session.id, "model-hang")).rejects.toThrow(/timed out/);
+    expect(registry.get(session.id)?.model).toBe("model-initial");
+    expect(persisted.get(session.id)?.model).toBe("model-initial");
+  });
+
+  it("waits for an in-flight setModel to settle before dispatching prompt, even if setModel fails", async () => {
+    let registry!: ExternalAgentRegistry;
+    const driver = new FakeDriver((event) => registry.handleDriverEvent(event), "claude");
+    const order: string[] = [];
+    let releaseSetModel!: () => void;
+    driver.setModel = async (_session, model) => {
+      order.push(`setModel:start:${model}`);
+      await new Promise<void>((resolve) => { releaseSetModel = resolve; });
+      order.push(`setModel:end:${model}`);
+    };
+    const origPrompt = driver.prompt.bind(driver);
+    driver.prompt = async (session, text) => {
+      order.push(`prompt:${session.model ?? "none"}:${text}`);
+      return origPrompt(session, text);
+    };
+    registry = new ExternalAgentRegistry(fakeStore(), [driver]);
+    const session = await registry.start("claude", { cwd: "/tmp/project" });
+
+    const switching = registry.setModel(session.id, "model-new");
+    const prompting = registry.prompt(session.id, "hello");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(order).toEqual(["setModel:start:model-new"]);
+
+    releaseSetModel();
+    await Promise.all([switching, prompting]);
+    expect(order).toEqual(["setModel:start:model-new", "setModel:end:model-new", "prompt:model-new:hello"]);
+
+    // A failed setModel must not block subsequent prompts.
+    driver.setModel = async () => {
+      throw new Error("boom");
+    };
+    await expect(registry.setModel(session.id, "model-fail")).rejects.toThrow(/boom/);
+    await registry.prompt(session.id, "still works");
+    expect(order.at(-1)).toBe("prompt:model-new:still works");
   });
 
   it("disposeAll is idempotent", async () => {

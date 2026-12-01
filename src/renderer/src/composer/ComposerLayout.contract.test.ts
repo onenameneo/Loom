@@ -11,4 +11,14 @@ describe("composer context indicator layout contract", () => {
     expect(css).toContain(".context-budget-indicator:hover::before");
     expect(css).toContain("transition:");
   });
+
+  it("leaves the context popover geometry to Radix", () => {
+    const css = readFileSync(join(process.cwd(), "src/renderer/src/canvas/canvas.css"), "utf8");
+    expect(css).toMatch(/\.composer-popover:not\(\.context-budget-popover\)\s*\{[^}]*position:\s*absolute;/);
+    for (const selector of ["composer-popover", "context-budget-popover"]) {
+      const rule = css.match(new RegExp(`\\.${selector}\\s*\\{([^}]+)\\}`))?.[1];
+      expect(rule).toBeDefined();
+      expect(rule).not.toMatch(/(?:^|;)\s*(?:position|inset|left|right|top|bottom)\s*:/);
+    }
+  });
 });

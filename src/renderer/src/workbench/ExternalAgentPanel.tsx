@@ -1,12 +1,22 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FolderOpen, Play } from "lucide-react";
+import {
+  EXTERNAL_IMAGE_MIMES,
+  EXTERNAL_MAX_IMAGES,
+  EXTERNAL_MAX_IMAGE_BYTES,
+} from "../../../common/externalPrompt";
 import type {
   ExternalAgentEvent,
   ExternalAgentQuestion,
   ExternalAgentSessionDto,
   ExternalAgentTool,
+  ExternalModelCatalogSnapshot,
+  ExternalModelOption,
 } from "../../../common/externalAgents";
-import { Composer } from "../composer/Composer";
+import { Composer, type ComposerImage } from "../composer/Composer";
+import { ModelSwitcher } from "../composer/ModelSwitcher";
+import { TodoProgressPanel } from "../composer/TodoProgressPanel";
+import { useI18n } from "../i18n/I18nProvider";
 import { Message, type MsgRole } from "../message/Message";
 import { TurnProcess } from "../canvas/TurnProcess";
 import { useComposerHeightVar } from "../canvas/useComposerHeightVar";
@@ -25,31 +35,167 @@ export interface ExternalAgentPanelProps {
   onPickDir: () => Promise<string | undefined>;
   onStart: (tool: ExternalAgentTool, cwd: string, model?: string) => Promise<{ ok: boolean; message?: string }>;
   onStop: (id: string) => Promise<unknown>;
+  onListModels?: (
+    tool: ExternalAgentTool,
+    cwd?: string,
+    options?: { forceRefresh?: boolean },
+  ) => Promise<{
+    ok: boolean;
+    models?: ExternalModelOption[];
+    snapshot?: ExternalModelCatalogSnapshot;
+    message?: string;
+  }>;
+  onSetModel?: (id: string, model: string) => Promise<{ ok: boolean; message?: string }>;
   onCancel: (id: string) => Promise<unknown>;
-  onPrompt: (id: string, text: string) => Promise<{ ok: boolean; message?: string }>;
+  onPrompt: (id: string, text: string, images?: ComposerImage[]) => Promise<{ ok: boolean; message?: string }>;
   onPermission: (id: string, requestId: string, optionId: string | null) => Promise<unknown>;
   onAnswer: (id: string, requestId: string, answers: Record<string, string[]>) => Promise<unknown>;
 }
 
 const TOOL_LABEL: Record<ExternalAgentTool, string> = { claude: "Claude", codex: "Codex" };
 
+function decodedImageBytes(data: string): number {
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+  return Math.floor((data.length * 3) / 4) - padding;
+}
+
 export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
+  const { t } = useI18n();
   const [tool, setTool] = useState<ExternalAgentTool>("claude");
   const [cwd, setCwd] = useState("");
   const [model, setModel] = useState("");
-  const [draft, setDraft] = useState("");
+  const [models, setModels] = useState<ExternalModelOption[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsStaleHint, setModelsStaleHint] = useState<string | null>(null);
+  const [pendingModelBySession, setPendingModelBySession] = useState<Record<string, string>>({});
+  const [nextTurnHintBySession, setNextTurnHintBySession] = useState<Record<string, boolean>>({});
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [resolved, setResolved] = useState<Record<string, boolean>>({});
+  const [imageDrafts, setImageDrafts] = useState<Record<string, ComposerImage[]>>({});
+  const imageDraftsRef = useRef(imageDrafts);
+  const imageRevisions = useRef<Record<string, number>>({});
+  const modelFetchSeqRef = useRef(0);
+
+  function updateImages(id: string, next: ComposerImage[] | ((current: ComposerImage[]) => ComposerImage[])) {
+    const resolved = typeof next === "function" ? next(imageDraftsRef.current[id] ?? []) : next;
+    imageDraftsRef.current = { ...imageDraftsRef.current, [id]: resolved };
+    imageRevisions.current[id] = (imageRevisions.current[id] ?? 0) + 1;
+    setImageDrafts(imageDraftsRef.current);
+  }
+
+  async function selectImages(id: string, files: File[]) {
+    const allowed = new Set<string>(EXTERNAL_IMAGE_MIMES);
+    const existing = imageDraftsRef.current[id] ?? [];
+    const existingBytes = existing.reduce((sum, image) => sum + decodedImageBytes(image.data), 0);
+    if (!files.length || files.some((file) => !allowed.has(file.type))
+      || existing.length + files.length > EXTERNAL_MAX_IMAGES
+      || existingBytes + files.reduce((sum, file) => sum + file.size, 0) > EXTERNAL_MAX_IMAGE_BYTES) {
+      setMessage(t("composer.invalidImages"));
+      return;
+    }
+    const incoming: ComposerImage[] = [];
+    for (const file of files) {
+      const image = await new Promise<ComposerImage | null>((resolve) => {
+        const reader = new FileReader();
+        reader.onerror = () => resolve(null);
+        reader.onload = () => resolve({
+          mimeType: file.type,
+          data: String(reader.result ?? "").replace(/^data:[^;]+;base64,/, ""),
+        });
+        reader.readAsDataURL(file);
+      });
+      if (!image) {
+        setMessage(t("composer.invalidImages"));
+        return;
+      }
+      incoming.push(image);
+    }
+    const currentImages = imageDraftsRef.current[id] ?? [];
+    const totalBytes = [...currentImages, ...incoming].reduce((sum, image) => sum + decodedImageBytes(image.data), 0);
+    if (currentImages.length + incoming.length > EXTERNAL_MAX_IMAGES || totalBytes > EXTERNAL_MAX_IMAGE_BYTES) {
+      setMessage(t("composer.invalidImages"));
+      return;
+    }
+    updateImages(id, (current) => [...current, ...incoming]);
+  }
 
   const active = props.sessions.find((session) => session.id === props.activeId) ?? null;
   const activeEvents = active ? props.events[active.id] ?? [] : [];
-  const pendingPermission = [...activeEvents]
-    .reverse()
-    .find((event) => event.type === "permission" && !resolved[event.requestId]);
-  const pendingQuestion = [...activeEvents]
-    .reverse()
-    .find((event) => event.type === "question" && !resolved[event.requestId]);
+  const newestFirst = [...activeEvents].reverse();
+  const pendingPermission = newestFirst.find((event) => event.type === "permission" && !resolved[event.requestId]);
+  const pendingQuestion = newestFirst.find((event) => event.type === "question" && !resolved[event.requestId]);
+  const plan = newestFirst.find((event) => event.type === "plan");
+  const contextUsage = newestFirst.find((event) => event.type === "context_usage")?.usage;
+
+  const modelTool = active?.tool ?? tool;
+  const modelCwd = active?.cwd ?? cwd;
+  const loadModels = useCallback(
+    (targetTool: ExternalAgentTool, targetCwd?: string, forceRefresh = false) => {
+      if (!props.onListModels) return;
+      const seq = ++modelFetchSeqRef.current;
+      setModelsLoading(true);
+      const call = forceRefresh
+        ? props.onListModels(targetTool, targetCwd, { forceRefresh: true })
+        : props.onListModels(targetTool, targetCwd);
+      void call
+        .then((result) => {
+          if (modelFetchSeqRef.current !== seq) return;
+          if (result.ok) {
+            setModels(result.models ?? []);
+            setModelsStaleHint(
+              result.snapshot?.status === "stale" ? t("composer.modelListStaleHint") : null,
+            );
+          } else {
+            setModelsStaleHint(null);
+            setMessage(result.message ?? t("composer.noModels"));
+          }
+        })
+        .catch((error) => {
+          if (modelFetchSeqRef.current !== seq) return;
+          setMessage(String((error as Error)?.message ?? error) || t("composer.noModels"));
+        })
+        .finally(() => {
+          if (modelFetchSeqRef.current === seq) setModelsLoading(false);
+        });
+    },
+    [props.onListModels, t],
+  );
+
+  useEffect(() => {
+    loadModels(modelTool, modelCwd || undefined, false);
+    return () => {
+      modelFetchSeqRef.current += 1;
+    };
+  }, [loadModels, modelCwd, modelTool]);
+
+  const refreshModels = useCallback(() => {
+    loadModels(modelTool, modelCwd || undefined, true);
+  }, [loadModels, modelCwd, modelTool]);
+
+  async function switchActiveModel(session: ExternalAgentSessionDto, next: string) {
+    if (!props.onSetModel) return;
+    const id = session.id;
+    setMessage(null);
+    setPendingModelBySession((current) => ({ ...current, [id]: next }));
+    try {
+      const result = await props.onSetModel(id, next);
+      if (result && !result.ok) {
+        setMessage(result.message ?? t("composer.modelSwitchFailed"));
+      } else if (session.capabilities.modelSwitch === "next_turn") {
+        setNextTurnHintBySession((current) => ({ ...current, [id]: true }));
+      }
+    } catch (error) {
+      setMessage(String((error as Error)?.message ?? error) || t("composer.modelSwitchFailed"));
+    } finally {
+      setPendingModelBySession((current) => {
+        if (current[id] !== next) return current;
+        const { [id]: _removed, ...rest } = current;
+        return rest;
+      });
+    }
+  }
 
   async function pick() {
     const path = await props.onPickDir();
@@ -64,7 +210,7 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
     setBusy(true);
     setMessage(null);
     try {
-      const result = await props.onStart(tool, cwd, model.trim() || undefined);
+      const result = await props.onStart(tool, cwd, model || undefined);
       if (!result.ok) setMessage(result.message ?? "启动失败。");
     } finally {
       setBusy(false);
@@ -94,7 +240,10 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
               key={candidate}
               type="button"
               className={buttonClassName(tool === candidate ? "primary" : "default")}
-              onClick={() => setTool(candidate)}
+              onClick={() => {
+                setTool(candidate);
+                setModel("");
+              }}
             >
               {TOOL_LABEL[candidate]}
             </button>
@@ -102,12 +251,15 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
           <button type="button" className={buttonClassName("default")} onClick={() => void pick()}>
             <FolderOpen size={14} /> 目录
           </button>
-          <input
-            className={cn(fieldClassName, "max-w-[200px]")}
-            value={model}
-            onChange={(event) => setModel(event.target.value)}
-            placeholder="模型（可选）"
-            aria-label="模型"
+          <ModelSwitcher
+            model={model || undefined}
+            options={models}
+            onSelect={setModel}
+            loading={modelsLoading}
+            preferOptionName
+            onRefresh={props.onListModels ? refreshModels : undefined}
+            footerHint={modelsStaleHint ?? undefined}
+            disabled={busy}
           />
           <button type="button" className={buttonClassName("primary")} disabled={busy} onClick={() => void start()}>
             <Play size={14} /> 启动
@@ -163,21 +315,67 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
             <Composer
               mode="external"
               nodeId={`external:${active.id}`}
-              value={draft}
-              onChange={setDraft}
+              value={drafts[active.id] ?? ""}
+              onChange={(next) => setDrafts((current) => ({ ...current, [active.id]: next }))}
+              images={active.capabilities.images ? (imageDrafts[active.id] ?? []) : []}
+              onImagesChange={active.capabilities.images ? (next) => updateImages(active.id, next) : undefined}
+              onImagesSelected={active.capabilities.images ? (files) => void selectImages(active.id, files) : undefined}
+              allowImages={active.capabilities.images}
               busy={active.status === "thinking" || active.status === "starting"}
-              placeholder="发送消息（Enter 发送，Shift+Enter 换行）"
+              showModelSwitcher={active.capabilities.modelSwitch !== "none"}
+              model={active.model}
+              pendingModel={pendingModelBySession[active.id]}
+              modelPending={Boolean(pendingModelBySession[active.id])}
+              modelsLoading={modelsLoading}
+              modelSwitcherDisabled={active.status === "starting" || Boolean(pendingModelBySession[active.id])}
+              externalModelOptions={models}
+              onRefreshModels={props.onListModels ? refreshModels : undefined}
+              modelFooterHint={
+                [
+                  active.capabilities.modelSwitch === "next_turn" ? t("composer.modelNextTurnHint") : null,
+                  modelsStaleHint,
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || undefined
+              }
+              telemetryLine={
+                active.capabilities.modelSwitch === "next_turn" && nextTurnHintBySession[active.id] ? (
+                  <div className="px-loom-1 text-[11px] text-loom-muted">{t("composer.modelNextTurnHint")}</div>
+                ) : undefined
+              }
+              onSetModel={(next) => void switchActiveModel(active, next)}
+              placeholder={t("chat.inputPlaceholder")}
+              topAccessory={active.capabilities.plan && plan?.steps.length ? (
+                <TodoProgressPanel plan={{ planId: `${active.id}:${plan.planId}`, todos: plan.steps }} />
+              ) : undefined}
+              reportedContextUsage={active.capabilities.usage ? contextUsage ?? null : undefined}
               canRegenerate={false}
-              onSubmit={async (text) => {
-                const result = await props.onPrompt(active.id, text);
-                if (!result.ok) setMessage(result.message ?? "发送失败。");
+              onSubmit={async (text, images) => {
+                const id = active.id;
+                const submittedImages = images;
+                const baselineRevision = imageRevisions.current[id] ?? 0;
+                const result = images.length
+                  ? await props.onPrompt(id, text, images)
+                  : await props.onPrompt(id, text);
+                if (!result.ok) {
+                  setMessage(result.message ?? "发送失败。");
+                  if ((imageRevisions.current[id] ?? 0) === baselineRevision + 1) {
+                    updateImages(id, (current) => current.length ? current : submittedImages);
+                  }
+                } else {
+                  setDrafts((current) => current[id]?.trim() === text ? { ...current, [id]: "" } : current);
+                  setNextTurnHintBySession((current) => {
+                    if (!current[id]) return current;
+                    const { [id]: _removed, ...rest } = current;
+                    return rest;
+                  });
+                }
                 return { ok: result.ok };
               }}
               onStop={() => void props.onCancel(active.id)}
               onOpenPersona={() => {}}
               onClearNode={() => {}}
               onRegenerate={() => {}}
-              onSetModel={() => {}}
               onCompact={() => {}}
             />
           }
@@ -204,6 +402,7 @@ function toolDetail(input?: string): string | undefined {
 interface ExtMessage extends ToolTimelineMessage {
   id: string;
   role: MsgRole;
+  imageCount?: number;
 }
 
 function parseToolArgs(input?: string): unknown {
@@ -230,7 +429,7 @@ function buildMessages(events: ExternalAgentEvent[]): ExtMessage[] {
   for (const [index, event] of events.entries()) {
     if (event.type === "user_message") {
       assistant = null;
-      messages.push({ id: `u-${index}`, role: "user", text: event.text });
+      messages.push({ id: `u-${index}`, role: "user", text: event.text, imageCount: event.imageCount || undefined });
     } else if (event.type === "assistant_delta") {
       if (assistant) assistant.text += event.text;
       else {
@@ -306,6 +505,7 @@ function ExternalAgentChat({
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
+  const { t } = useI18n();
   useComposerHeightVar(composerRef, rootRef);
 
   const messages = useMemo(() => buildMessages(events), [events]);
@@ -331,10 +531,13 @@ function ExternalAgentChat({
           ? "aborted"
           : "failed"
       : undefined;
+  const messageText = (message: ExtMessage) => message.imageCount
+    ? [message.text, t("monitor.imageCount", { count: message.imageCount })].filter(Boolean).join("\n\n")
+    : message.text;
   const renderMessage = (message: ExtMessage) => (
     <Message
       role={message.role}
-      text={message.text}
+      text={messageText(message)}
       thinking={message.thinking}
       density="comfortable"
       showActions={false}
@@ -362,7 +565,7 @@ function ExternalAgentChat({
                 <Message
                   key={item.message.id}
                   role={item.message.role}
-                  text={item.message.text}
+                  text={messageText(item.message)}
                   thinking={item.message.thinking}
                   density="comfortable"
                   showActions={false}

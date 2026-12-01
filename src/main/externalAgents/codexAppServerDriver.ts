@@ -1,7 +1,11 @@
+import type { ExternalPromptImage } from "../../common/externalPrompt";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "child_process";
+import { existsSync } from "fs";
 import { promisify } from "util";
 import {
   boundedText,
+  externalContextUsage,
+  type ExternalPlanStep,
   type ExternalAgentCapabilities,
   type ExternalAgentEvent,
   type ExternalAgentHistorySession,
@@ -9,6 +13,7 @@ import {
   type ExternalAgentQuestion,
   type ExternalAgentSessionRecord,
   type ExternalAgentTool,
+  type ExternalModelOption,
 } from "../../common/externalAgents";
 import type { AgentProtocolDriver, EmitExternalAgentEvent, ExternalAgentStartInput } from "./contract";
 import { newSessionId } from "./contract";
@@ -17,6 +22,9 @@ import { normalizeCwd, projectName } from "./paths";
 
 const execFileAsync = promisify(execFile);
 const STDERR_TAIL = 12_000;
+const CODEX_MODEL_PAGE_LIMIT = 100;
+const CODEX_MAX_MODEL_PAGES = 20;
+const CODEX_CONFIG_READ_TIMEOUT_MS = 3_000;
 // shortcut: 0.20 之前没有稳定的 app-server 线程/审批方法；升级协议时再放宽。
 const MIN_CODEX_MINOR = 20;
 
@@ -41,6 +49,8 @@ export class CodexAppServerDriver implements AgentProtocolDriver {
     subagents: true,
     usage: true,
     plan: true,
+    modelSwitch: "next_turn",
+    images: true,
   };
 
   private readonly sessions = new Map<string, CodexSessionState>();
@@ -57,11 +67,10 @@ export class CodexAppServerDriver implements AgentProtocolDriver {
       windowsHide: true,
     });
 
-    const stderr: string[] = [];
+    let stderr = "";
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
-      stderr.push(chunk);
-      if (stderr.join("").length > STDERR_TAIL) stderr.splice(0, stderr.length - 8);
+      stderr = (stderr + chunk).slice(-STDERR_TAIL);
     });
 
     const record: ExternalAgentSessionRecord = {
@@ -70,8 +79,9 @@ export class CodexAppServerDriver implements AgentProtocolDriver {
       nativeSessionId: input.resume ?? "",
       cwd: input.cwd,
       ...(input.model ? { model: input.model } : {}),
-      source: "loom",
-      projectCwd: normalizeCwd(input.cwd),
+      ...(input.title ? { title: input.title } : {}),
+      source: input.source ?? "loom",
+      projectCwd: input.projectCwd ?? normalizeCwd(input.cwd),
       status: "starting",
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -89,15 +99,21 @@ export class CodexAppServerDriver implements AgentProtocolDriver {
       onNotification: (method, params) => this.notification(state, method, params),
       onRequest: (method, params) => this.serverRequest(state, method, params),
       onExit: (message) => {
-        state.stderr = stderr.join("").slice(-STDERR_TAIL);
+        state.stderr = stderr;
         if (state.disposed) return;
+        state.disposed = true;
+        // Startup failures are returned to start(); only an acquired connection has a session to close.
+        if (this.sessions.get(record.id) !== state) return;
+        this.sessions.delete(record.id);
+        void this.kill(state);
         this.emit({
           type: "error",
           sessionId: record.id,
           message,
           hint: hintFor(`${message}\n${state.stderr}`),
+          disconnected: true,
         });
-        this.emit({ type: "turn_end", sessionId: record.id, reason: "failed", message });
+
       },
     });
 
@@ -116,11 +132,19 @@ export class CodexAppServerDriver implements AgentProtocolDriver {
       const thread = (response.thread ?? response) as Json;
       const threadId = typeof thread.id === "string" ? thread.id : input.resume;
       if (!threadId) throw new Error("Codex did not return a thread id.");
+      if (state.disposed) throw new Error("Codex disconnected during startup.");
       record.nativeSessionId = threadId;
-      record.model = typeof thread.model === "string" ? thread.model : record.model;
+      const reportedModel = typeof thread.model === "string" && thread.model.trim() ? thread.model.trim() : undefined;
+      if (input.model) {
+        record.model = input.model;
+        record.modelSource = "selected";
+      } else if (reportedModel) {
+        record.model = reportedModel;
+        record.modelSource = "reported";
+      }
     } catch (error) {
       await this.kill(state);
-      throw new Error(this.explain(error, stderr.join("")));
+      throw new Error(this.explain(error, stderr));
     }
 
     record.status = "ready";
@@ -130,13 +154,21 @@ export class CodexAppServerDriver implements AgentProtocolDriver {
     return record;
   }
 
-  async prompt(session: ExternalAgentSessionRecord, text: string): Promise<void> {
+  async prompt(session: ExternalAgentSessionRecord, text: string, images: ExternalPromptImage[] = []): Promise<void> {
     const state = this.require(session.id);
     await state.rpc.request("turn/start", {
       threadId: session.nativeSessionId,
-      input: [{ type: "text", text }],
+      input: [
+        ...(text ? [{ type: "text", text }] : []),
+        ...images.map(({ mimeType, data }) => ({ type: "image", url: `data:${mimeType};base64,${data}` })),
+      ],
       ...(session.model ? { model: session.model } : {}),
     });
+  }
+
+  async setModel(session: ExternalAgentSessionRecord, _model: string): Promise<void> {
+    // turn/start carries the model; registry updates the record before the next prompt.
+    this.require(session.id);
   }
 
   async cancel(session: ExternalAgentSessionRecord): Promise<void> {
@@ -218,6 +250,23 @@ export class CodexAppServerDriver implements AgentProtocolDriver {
       }));
   }
 
+  async listModels(input?: { cwd?: string }): Promise<ExternalModelOption[]> {
+    const cwd = input?.cwd;
+    for (const state of this.sessions.values()) {
+      if (state.disposed) continue;
+      try {
+        return await fetchCodexModels(state.rpc, cwd, { timeoutMs: 15_000, fatalOnTimeout: false });
+      } catch {
+        // Reuse failed; fall back to a one-shot app-server probe without disturbing the live session.
+        break;
+      }
+    }
+    const probeCwd = cwd && existsSync(cwd) ? cwd : process.cwd();
+    return withCodexAppServer(probeCwd, (rpc) =>
+      fetchCodexModels(rpc, cwd, { timeoutMs: 15_000, fatalOnTimeout: false }),
+    );
+  }
+
   async readHistory(session: ExternalAgentSessionRecord, limit = 200): Promise<ExternalAgentEvent[]> {
     const live = this.sessions.get(session.id);
     if (live) {
@@ -237,7 +286,33 @@ export class CodexAppServerDriver implements AgentProtocolDriver {
     const sessionId = state.record.id;
     if (method === "turn/started") {
       const turn = params.turn as Json | undefined;
-      if (typeof turn?.id === "string") state.currentTurnId = turn.id;
+      if (typeof turn?.id === "string" && params.threadId === state.record.nativeSessionId) {
+        state.currentTurnId = turn.id;
+        this.emit({ type: "plan", sessionId, planId: turn.id, steps: [] });
+      } else if (typeof turn?.id === "string" && params.threadId == null) state.currentTurnId = turn.id;
+      return;
+    }
+    if (method === "turn/plan/updated") {
+      const { threadId, turnId, plan } = params;
+      if (threadId !== state.record.nativeSessionId || typeof turnId !== "string"
+        || (state.currentTurnId && turnId !== state.currentTurnId) || !Array.isArray(plan)) return;
+      const steps = plan.slice(0, 50).flatMap((row: Json | null, index): ExternalPlanStep[] => {
+        const status = row?.status === "inProgress" ? "in_progress" : row?.status;
+        const content = typeof row?.step === "string" ? row.step.trim().slice(0, 500) : "";
+        return content && (status === "pending" || status === "in_progress" || status === "completed")
+          ? [{ id: String(index), content, status }]
+          : [];
+      });
+      this.emit({ type: "plan", sessionId, planId: turnId, steps });
+      return;
+    }
+    if (method === "thread/tokenUsage/updated") {
+      if (params.threadId !== state.record.nativeSessionId) return;
+      const usage = params.tokenUsage as { last?: { totalTokens?: unknown }; modelContextWindow?: unknown } | undefined;
+      this.emit({
+        type: "context_usage", sessionId,
+        usage: externalContextUsage(usage?.last?.totalTokens, usage?.modelContextWindow) ?? null,
+      });
       return;
     }
     if (method === "item/agentMessage/delta") {
@@ -401,6 +476,8 @@ export class CodexAppServerDriver implements AgentProtocolDriver {
   }
 
   private async kill(state: CodexSessionState): Promise<void> {
+    for (const settle of state.pending.values()) settle(null);
+    state.pending.clear();
     state.rpc.close();
     await stopChild(state.child);
   }
@@ -573,6 +650,88 @@ function groupThreadsByCwd(rows: Json[]): ExternalAgentProjectCandidate[] {
       lastActiveAt: entry.lastActiveAt,
     }))
     .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+}
+
+async function fetchCodexModels(
+  rpc: CodexRpc,
+  cwd?: string,
+  options?: { timeoutMs?: number; fatalOnTimeout?: boolean },
+): Promise<ExternalModelOption[]> {
+  const rows: Json[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < CODEX_MAX_MODEL_PAGES; page += 1) {
+    const response = await rpc.request(
+      "model/list",
+      {
+        limit: CODEX_MODEL_PAGE_LIMIT,
+        includeHidden: false,
+        ...(cursor ? { cursor } : {}),
+      },
+      options,
+    );
+    if (Array.isArray(response.data)) {
+      rows.push(...(response.data as Json[]));
+    }
+    const nextCursor =
+      typeof response.nextCursor === "string" && response.nextCursor.trim()
+        ? response.nextCursor.trim()
+        : undefined;
+    if (!nextCursor) break;
+    cursor = nextCursor;
+  }
+
+  const configuredModel = await readCodexConfiguredModel(rpc, cwd);
+  return normalizeCodexModels(rows, configuredModel);
+}
+
+async function readCodexConfiguredModel(rpc: CodexRpc, cwd?: string): Promise<string | undefined> {
+  try {
+    const response = await rpc.request(
+      "config/read",
+      cwd ? { cwd } : {},
+      { timeoutMs: CODEX_CONFIG_READ_TIMEOUT_MS, fatalOnTimeout: false },
+    );
+    const config = response.config;
+    if (!config || typeof config !== "object" || Array.isArray(config)) return undefined;
+    const model = (config as Json).model;
+    return typeof model === "string" && model.trim() ? model.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function normalizeCodexModels(
+  data: unknown,
+  configuredModel?: string,
+): ExternalModelOption[] {
+  const rows = Array.isArray(data) ? (data as Json[]) : [];
+  const seen = new Set<string>();
+  const normalized: ExternalModelOption[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object" || row.hidden === true) continue;
+    const id = String(row.model ?? row.id ?? "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const name = typeof row.displayName === "string" && row.displayName.trim() ? row.displayName.trim() : undefined;
+    const detail = typeof row.description === "string" && row.description.trim() ? row.description.trim() : undefined;
+    normalized.push({
+      id,
+      ...(name ? { name } : {}),
+      ...(detail ? { detail } : {}),
+      ...(row.isDefault === true || row.is_default === true || row.default === true ? { isDefault: true } : {}),
+      ...(row.legacy === true || row.isLegacy === true || row.deprecated === true ? { legacy: true } : {}),
+    });
+  }
+
+  const target = configuredModel?.trim();
+  if (!target) return normalized;
+
+  const hasTarget = normalized.some((item) => item.id === target);
+  return normalized.map((item) => {
+    const { isDefault: _ignored, ...rest } = item;
+    if (hasTarget && item.id === target) return { ...rest, isDefault: true };
+    return rest;
+  });
 }
 
 function codexTitle(row: Json): string {

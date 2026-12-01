@@ -1,3 +1,6 @@
+import type { ExternalPromptInput } from "../../common/externalPrompt";
+import { parsePromptImages } from "./promptImages";
+import { isExternalAgentTool } from "../../common/externalAgentSupport";
 import { BrowserWindow, dialog, ipcMain } from "electron";
 import type { ExternalAgentEvent, ExternalAgentTool } from "../../common/externalAgents";
 import type { Store } from "../store/store";
@@ -16,11 +19,13 @@ export function registerExternalAgents(opts: {
   store: Store;
 }): ExternalAgentRuntime {
   const { getWin, store } = opts;
-  const send = (event: ExternalAgentEvent) => sendToWindow(getWin, "externalAgent:event", event);
-  const registry = new ExternalAgentRegistry(store, [
-    new ClaudeSdkDriver(send),
-    new CodexAppServerDriver(send),
+  let registry!: ExternalAgentRegistry;
+  const fromDriver = (event: ExternalAgentEvent) => registry.handleDriverEvent(event);
+  registry = new ExternalAgentRegistry(store, [
+    new ClaudeSdkDriver(fromDriver),
+    new CodexAppServerDriver(fromDriver),
   ]);
+  const send = (event: ExternalAgentEvent) => sendToWindow(getWin, "externalAgent:event", event);
   const unsubscribe = registry.subscribe(send);
 
   const fail = (error: unknown) => ({ ok: false, message: String((error as Error)?.message ?? error) });
@@ -28,6 +33,29 @@ export function registerExternalAgents(opts: {
   ipcMain.handle("externalAgent:list", () => registry.list());
 
   ipcMain.handle("externalAgent:projects:list", () => registry.listProjects());
+
+  ipcMain.handle(
+    "externalAgent:models",
+    async (_event, arg: { tool?: ExternalAgentTool; cwd?: string; forceRefresh?: boolean }) => {
+      if (!isExternalAgentTool(arg?.tool)) return fail(new TypeError("externalAgent: unsupported tool"));
+      try {
+        const snapshot = await registry.listModelsSnapshot(arg.tool, arg.cwd, {
+          forceRefresh: Boolean(arg.forceRefresh),
+        });
+        if (snapshot.status === "error") {
+          return {
+            ok: false,
+            message: snapshot.error ?? "模型列表加载失败。",
+            models: snapshot.models,
+            snapshot,
+          };
+        }
+        return { ok: true, models: snapshot.models, snapshot };
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  );
 
   ipcMain.handle("externalAgent:projects:discover", async () => {
     try {
@@ -66,7 +94,8 @@ export function registerExternalAgents(opts: {
     ) => {
       if (!arg?.nativeSessionId || !arg?.cwd) return fail(new Error("未知历史会话。"));
       try {
-        const tool = arg.tool === "codex" ? "codex" : "claude";
+        const tool = arg.tool;
+        if (!isExternalAgentTool(tool)) return fail(new TypeError("externalAgent: unsupported tool"));
         return {
           ok: true,
           ...(await registry.openHistory({
@@ -85,7 +114,8 @@ export function registerExternalAgents(opts: {
   ipcMain.handle(
     "externalAgent:start",
     async (_event, arg: { tool?: ExternalAgentTool; cwd?: string; model?: string; resume?: string }) => {
-      const tool = arg?.tool === "codex" ? "codex" : "claude";
+      const tool = arg?.tool;
+      if (!isExternalAgentTool(tool)) return fail(new TypeError("externalAgent: unsupported tool"));
       const cwd = String(arg?.cwd ?? "").trim();
       if (!cwd) return fail(new Error("请选择一个项目目录。"));
       try {
@@ -101,11 +131,25 @@ export function registerExternalAgents(opts: {
     },
   );
 
-  ipcMain.handle("externalAgent:prompt", async (_event, arg: { sessionId?: string; text?: string }) => {
-    const text = String(arg?.text ?? "").trim();
-    if (!arg?.sessionId || !text) return fail(new Error("消息不能为空。"));
+  ipcMain.handle("externalAgent:prompt", async (_event, arg: Partial<ExternalPromptInput>) => {
+    const images = parsePromptImages(arg?.images);
+    if (!images) return { ok: false, reason: "invalid-images" };
+    const text = typeof arg?.text === "string" ? arg.text.trim() : "";
+    if (typeof arg?.sessionId !== "string" || !arg.sessionId || (!text && !images.length)) return fail(new Error("消息不能为空。"));
     try {
-      await registry.prompt(arg.sessionId, text);
+      await registry.prompt(arg.sessionId, text, images);
+      return { ok: true };
+    } catch (error) {
+      return fail(error);
+    }
+  });
+
+  ipcMain.handle("externalAgent:setModel", async (_event, arg: { sessionId?: string; model?: string }) => {
+    if (!arg?.sessionId) return fail(new Error("未知会话。"));
+    const model = typeof arg.model === "string" ? arg.model.trim() : "";
+    if (!model) return fail(new Error("模型不能为空。"));
+    try {
+      await registry.setModel(arg.sessionId, model);
       return { ok: true };
     } catch (error) {
       return fail(error);
@@ -178,10 +222,12 @@ export function registerExternalAgents(opts: {
         "externalAgent:start",
         "externalAgent:prompt",
         "externalAgent:cancel",
+        "externalAgent:setModel",
         "externalAgent:respondPermission",
         "externalAgent:answerQuestion",
         "externalAgent:stop",
         "externalAgent:pickDir",
+        "externalAgent:models",
         "externalAgent:projects:list",
         "externalAgent:projects:discover",
         "externalAgent:projects:add",

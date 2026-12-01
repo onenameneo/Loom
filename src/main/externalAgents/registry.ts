@@ -1,3 +1,4 @@
+import type { ExternalPromptImage } from "../../common/externalPrompt";
 import type {
   ExternalAgentEvent,
   ExternalAgentHistorySession,
@@ -7,31 +8,48 @@ import type {
   ExternalAgentSessionRecord,
   ExternalAgentSessionStatus,
   ExternalAgentTool,
+  ExternalModelCatalogSnapshot,
+  ExternalModelOption,
 } from "../../common/externalAgents";
 import { existsSync } from "fs";
 import type { Store } from "../store/store";
 import type { AgentProtocolDriver, ExternalAgentStartInput } from "./contract";
 import { newSessionId } from "./contract";
+import { ExternalModelCatalog } from "./modelCatalog";
 import { normalizeCwd, projectName } from "./paths";
 import { createExternalSessionStore, type ExternalSessionStore } from "./sessionStore";
 
 export type ExternalAgentEventListener = (event: ExternalAgentEvent) => void;
 
+export interface ExternalAgentRegistryOptions {
+  modelCatalog?: ExternalModelCatalog;
+  modelWriteTimeoutMs?: number;
+}
+
 const TERMINAL: ExternalAgentSessionStatus[] = ["stopped", "error"];
-const LIVE: ExternalAgentSessionStatus[] = ["starting", "ready", "thinking", "waiting"];
+const DEFAULT_MODEL_WRITE_TIMEOUT_MS = 10_000;
 
 export class ExternalAgentRegistry {
   private readonly sessions = new Map<string, ExternalAgentSessionRecord>();
+  private readonly sending = new Set<string>();
+  private readonly modelWriteSeq = new Map<string, number>();
+  private readonly pendingModelWrites = new Map<string, Promise<void>>();
   private readonly drivers = new Map<ExternalAgentTool, AgentProtocolDriver>();
   private readonly listeners = new Set<ExternalAgentEventListener>();
   private readonly store: ExternalSessionStore;
+  private readonly modelCatalog: ExternalModelCatalog;
+  private readonly modelWriteTimeoutMs: number;
 
-  constructor(store: Store, drivers: AgentProtocolDriver[]) {
+  constructor(store: Store, drivers: AgentProtocolDriver[], options: ExternalAgentRegistryOptions = {}) {
     this.store = createExternalSessionStore(store);
     for (const driver of drivers) this.drivers.set(driver.tool, driver);
+    this.modelCatalog =
+      options.modelCatalog ??
+      new ExternalModelCatalog(async (tool, cwd) => (await this.driver(tool).listModels?.({ cwd })) ?? []);
+    this.modelWriteTimeoutMs = options.modelWriteTimeoutMs ?? DEFAULT_MODEL_WRITE_TIMEOUT_MS;
     for (const record of this.store.list()) {
       // 进程不会跨应用重启存活；保留 nativeSessionId 供恢复，但状态不能谎称仍在线。
-      const restored = LIVE.includes(record.status) ? { ...record, status: "stopped" as const } : record;
+      const restored = record.status !== "stopped" ? { ...record, status: "stopped" as const } : record;
       this.sessions.set(restored.id, restored);
       if (restored !== record) this.store.update(restored.id, { status: "stopped" });
     }
@@ -129,6 +147,25 @@ export class ExternalAgentRegistry {
     return results.flat().sort((a, b) => b.lastActiveAt - a.lastActiveAt);
   }
 
+  async listModelsSnapshot(
+    tool: ExternalAgentTool,
+    cwd?: string,
+    options?: { forceRefresh?: boolean },
+  ): Promise<ExternalModelCatalogSnapshot> {
+    this.driver(tool);
+    return this.modelCatalog.list({ tool, cwd, forceRefresh: options?.forceRefresh });
+  }
+
+  async listModels(
+    tool: ExternalAgentTool,
+    cwd?: string,
+    options?: { forceRefresh?: boolean },
+  ): Promise<ExternalModelOption[]> {
+    const snapshot = await this.listModelsSnapshot(tool, cwd, options);
+    if (snapshot.status === "error") throw new Error(snapshot.error ?? "Failed to list external agent models.");
+    return snapshot.models;
+  }
+
   async openHistory(input: {
     tool: ExternalAgentTool;
     nativeSessionId: string;
@@ -148,13 +185,16 @@ export class ExternalAgentRegistry {
     let record: ExternalAgentSessionRecord;
     if (input.tool === "codex") {
       // Codex 读历史也要 app-server；直接 resume，后续可继续对话。
-      record = await driver.start({ cwd: target, resume: input.nativeSessionId, sessionId: newSessionId() });
-      record.source = "history";
-      record.projectCwd = target;
-      if (input.title) record.title = input.title;
-      this.persist(record);
+      record = await driver.start({
+        cwd: target,
+        resume: input.nativeSessionId,
+        sessionId: newSessionId(),
+        source: "history",
+        ...(input.title ? { title: input.title } : {}),
+        projectCwd: target,
+      });
+      record = this.require(record.id);
       this.ensureProject(target);
-      this.emit({ type: "session", session: this.dto(record) });
     } else {
       record = {
         id: newSessionId(),
@@ -179,30 +219,42 @@ export class ExternalAgentRegistry {
 
   async start(tool: ExternalAgentTool, input: ExternalAgentStartInput): Promise<ExternalAgentSessionDto> {
     const driver = this.driver(tool);
-    const record = await driver.start(input);
-    this.persist(record);
+    const started = await driver.start(input);
+    const record = this.require(started.id);
     this.ensureProject(record.projectCwd || normalizeCwd(input.cwd));
-    this.emit({ type: "session", session: this.dto(record) });
     return this.dto(record);
   }
 
-  async prompt(id: string, text: string): Promise<void> {
+  async prompt(id: string, text: string, images: ExternalPromptImage[] = []): Promise<void> {
+    if (this.sending.has(id)) throw new Error("A message is already being submitted to this session.");
+    this.sending.add(id);
+    try {
+      await this.sendPrompt(id, text, images);
+    } finally {
+      this.sending.delete(id);
+    }
+  }
+
+  private async sendPrompt(id: string, text: string, images: ExternalPromptImage[]): Promise<void> {
+    while (this.pendingModelWrites.has(id)) {
+      await this.pendingModelWrites.get(id)?.catch(() => {});
+    }
     let record = this.require(id);
     const driver = this.driver(record.tool);
 
-    if (record.status === "stopped" && record.nativeSessionId) {
+    if (record.status === "stopped") {
+      if (!record.nativeSessionId) throw new Error("This connection closed before a session ID was received. Start a new session.");
       const started = await driver.start({
         cwd: record.cwd,
         model: record.model,
         resume: record.nativeSessionId,
         sessionId: record.id,
+        source: record.source,
+        ...(record.title ? { title: record.title } : {}),
+        projectCwd: record.projectCwd,
       });
-      started.source = record.source;
-      started.title = record.title;
-      started.projectCwd = record.projectCwd;
-      this.persist(started);
-      record = started;
-      this.emit({ type: "session", session: this.dto(record) });
+      record = this.require(started.id);
+      if (record.status === "stopped") throw new Error("The agent disconnected while resuming the session.");
     }
 
     this.update(record, { status: "thinking" });
@@ -213,8 +265,61 @@ export class ExternalAgentRegistry {
         this.emit({ type: "session", session: this.dto(record) });
       }
     }
-    this.emit({ type: "user_message", sessionId: id, text });
-    await driver.prompt(record, text);
+    this.emit({ type: "user_message", sessionId: id, text, ...(images.length ? { imageCount: images.length } : {}) });
+    try {
+      await driver.prompt(record, text, images);
+    } catch (error) {
+      if (this.sessions.get(id)?.status === "thinking") {
+        this.handleDriverEvent({ type: "error", sessionId: id, message: String((error as Error)?.message ?? error) });
+      }
+      throw error;
+    }
+  }
+
+  async setModel(id: string, model: string): Promise<void> {
+    const trimmed = model.trim();
+    if (!trimmed) throw new Error("Model cannot be empty.");
+    const initial = this.require(id);
+    const driver = this.driver(initial.tool);
+    if (driver.capabilities.modelSwitch === "none") {
+      throw new Error(`${initial.tool} does not support switching models.`);
+    }
+
+    const seq = (this.modelWriteSeq.get(id) ?? 0) + 1;
+    this.modelWriteSeq.set(id, seq);
+    const previous = this.pendingModelWrites.get(id) ?? Promise.resolve();
+
+    const run = previous
+      .catch(() => {})
+      .then(async () => {
+        // Newer write already superseded this queued request.
+        if (this.modelWriteSeq.get(id) !== seq) return;
+        const record = this.require(id);
+        if (record.status !== "stopped") {
+          await raceWithTimeout(
+            driver.setModel?.(record, trimmed) ?? Promise.resolve(),
+            this.modelWriteTimeoutMs,
+            "Switching model timed out.",
+          );
+        }
+        if (this.modelWriteSeq.get(id) !== seq) return;
+        const latest = this.sessions.get(id);
+        if (!latest) return;
+        this.update(latest, { model: trimmed, modelSource: "selected" });
+        this.emit({ type: "session", session: this.dto(latest) });
+      });
+
+    const settled = run.then(
+      () => {},
+      () => {},
+    );
+    const tracked = settled.finally(() => {
+      if (this.pendingModelWrites.get(id) === tracked) {
+        this.pendingModelWrites.delete(id);
+      }
+    });
+    this.pendingModelWrites.set(id, tracked);
+    return run;
   }
 
   async cancel(id: string): Promise<void> {
@@ -258,8 +363,24 @@ export class ExternalAgentRegistry {
   /** 驱动通过这个入口上报归一化事件；registry 负责状态、持久化与广播。 */
   handleDriverEvent = (event: ExternalAgentEvent): void => {
     if (event.type === "session") {
-      this.persist(event.session);
-      this.emit(event);
+      const prior = this.sessions.get(event.session.id);
+      // Claude reports its native ID after the first prompt; this metadata must not reopen a turn or erase its title/selected model.
+      const keepPriorModel =
+        Boolean(prior?.model) &&
+        (prior?.modelSource === "selected"
+          ? event.session.modelSource !== "selected"
+          : !event.session.model);
+      const session = prior
+        ? {
+            ...event.session,
+            title: prior.title ?? event.session.title,
+            createdAt: prior.createdAt,
+            status: prior.status === "stopped" ? event.session.status : prior.status,
+            ...(keepPriorModel ? { model: prior.model, ...(prior.modelSource ? { modelSource: prior.modelSource } : {}) } : {}),
+          }
+        : event.session;
+      this.persist(session);
+      this.emit({ type: "session", session });
       return;
     }
 
@@ -273,7 +394,7 @@ export class ExternalAgentRegistry {
       } else if (event.type === "turn_end") {
         this.update(record, { status: event.reason === "failed" ? "error" : "ready" });
       } else if (event.type === "error") {
-        this.update(record, { status: "error" });
+        this.update(record, { status: event.disconnected ? "stopped" : "error" });
       }
     }
 
@@ -333,4 +454,16 @@ export class ExternalAgentRegistry {
 
 export function isTerminalStatus(status: ExternalAgentSessionStatus): boolean {
   return TERMINAL.includes(status);
+}
+
+function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }

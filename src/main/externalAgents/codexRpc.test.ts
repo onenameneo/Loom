@@ -1,6 +1,6 @@
 import { EventEmitter } from "events";
 import { PassThrough } from "stream";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ChildProcessWithoutNullStreams } from "child_process";
 import { createCodexRpc } from "./codexRpc";
 
@@ -61,6 +61,37 @@ describe("createCodexRpc", () => {
     const response = JSON.parse(lines(child.stdin)[0]);
     expect(response).toEqual({ id: "srv-1", result: { decision: "accept" } });
     rpc.close();
+  });
+
+  it("fails fast when stdin cannot accept a request", async () => {
+    const child = new FakeChild();
+    let exited = "";
+    const rpc = createCodexRpc(child as unknown as ChildProcessWithoutNullStreams, {
+      onNotification: () => {},
+      onRequest: async () => ({}),
+      onExit: (message) => { exited = message; },
+    });
+    child.stdin.destroy();
+    await expect(rpc.request("turn/start", {})).rejects.toThrow(/destroyed/);
+    expect(exited).toMatch(/destroyed/);
+    rpc.close();
+  });
+
+  it("times out an unanswered request without replaying it", async () => {
+    vi.useFakeTimers();
+    try {
+      const child = new FakeChild();
+      const onExit = vi.fn();
+      const rpc = createCodexRpc(child as unknown as ChildProcessWithoutNullStreams, {
+        onNotification: () => {}, onRequest: async () => ({}), onExit,
+      });
+      const rejected = expect(rpc.request("turn/start")).rejects.toThrow(/timed out waiting for turn\/start/);
+      vi.advanceTimersByTime(30_000);
+      await rejected;
+      expect(lines(child.stdin)).toHaveLength(1);
+      rpc.close();
+      expect(onExit).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
   });
 
   it("rejects pending requests when the process exits", async () => {

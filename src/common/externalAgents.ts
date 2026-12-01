@@ -13,6 +13,12 @@ export type ExternalAgentSessionStatus =
 
 export type ExternalAgentSessionSource = "loom" | "history";
 
+export type ExternalAgentModelSource = "default" | "selected" | "reported";
+
+export type ExternalAgentModelSwitchMode = "live" | "next_turn" | "none";
+
+export type ExternalModelCatalogStatus = "loading" | "ready" | "stale" | "error";
+
 export interface ExternalAgentSessionRecord {
   id: string;
   tool: ExternalAgentTool;
@@ -20,6 +26,7 @@ export interface ExternalAgentSessionRecord {
   nativeSessionId: string;
   cwd: string;
   model?: string;
+  modelSource?: ExternalAgentModelSource;
   title?: string;
   source: ExternalAgentSessionSource;
   /** 归属的工作站项目 cwd（规范化后）。 */
@@ -55,6 +62,23 @@ export interface ExternalAgentHistorySession {
   lastActiveAt: number;
 }
 
+export interface ExternalModelOption {
+  id: string;
+  name?: string;
+  detail?: string;
+  isDefault?: boolean;
+  legacy?: boolean;
+}
+
+export interface ExternalModelCatalogSnapshot {
+  tool: ExternalAgentTool;
+  scopeKey: string;
+  status: ExternalModelCatalogStatus;
+  models: ExternalModelOption[];
+  fetchedAt?: number;
+  error?: string;
+}
+
 export interface ExternalAgentCapabilities {
   resume: boolean;
   fork: boolean;
@@ -62,6 +86,8 @@ export interface ExternalAgentCapabilities {
   subagents: boolean;
   usage: boolean;
   plan: boolean;
+  modelSwitch: ExternalAgentModelSwitchMode;
+  images: boolean;
 }
 
 export interface ExternalAgentSessionDto extends ExternalAgentSessionRecord {
@@ -81,11 +107,29 @@ export interface ExternalAgentQuestion {
   options?: { label: string; description?: string }[];
 }
 
+export interface ExternalPlanStep {
+  id: string;
+  content: string;
+  status: "pending" | "in_progress" | "completed";
+}
+
+export interface ExternalContextUsage {
+  usedTokens: number;
+  windowTokens: number;
+}
+
+export function externalContextUsage(usedTokens: unknown, windowTokens: unknown): ExternalContextUsage | undefined {
+  if (typeof usedTokens === "number" && Number.isSafeInteger(usedTokens) && usedTokens >= 0
+    && typeof windowTokens === "number" && Number.isSafeInteger(windowTokens) && windowTokens > 0) {
+    return { usedTokens, windowTokens };
+  }
+}
+
 export type ExternalAgentTurnEndReason = "completed" | "cancelled" | "failed";
 
 export type ExternalAgentEvent =
   | { type: "session"; session: ExternalAgentSessionDto }
-  | { type: "user_message"; sessionId: string; text: string }
+  | { type: "user_message"; sessionId: string; text: string; imageCount?: number }
   | { type: "assistant_delta"; sessionId: string; text: string }
   | { type: "thought_delta"; sessionId: string; text: string }
   | { type: "tool_start"; sessionId: string; toolCallId: string; name: string; input?: string }
@@ -105,8 +149,10 @@ export type ExternalAgentEvent =
       requestId: string;
       questions: ExternalAgentQuestion[];
     }
+  | { type: "plan"; sessionId: string; planId: string; steps: ExternalPlanStep[] }
+  | { type: "context_usage"; sessionId: string; usage: ExternalContextUsage | null }
   | { type: "turn_end"; sessionId: string; reason: ExternalAgentTurnEndReason; message?: string }
-  | { type: "error"; sessionId?: string; message: string; hint?: string };
+  | { type: "error"; sessionId?: string; message: string; hint?: string; disconnected?: true };
 
 /** 事件里允许携带的最大文本长度，避免把 provider 的大块输出直接推给 renderer。 */
 export const EXTERNAL_AGENT_TEXT_LIMIT = 8_000;

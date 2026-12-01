@@ -463,7 +463,7 @@
   .composer-bar {
     gap: 6px;
   }
-  .model-switcher-root {
+  .composer-wrap .model-switcher-root {
     flex: 1 1 auto;
     min-width: 0;
     max-width: none;
@@ -488,8 +488,8 @@
   }
 }
 @container composer (max-width: 450px) {
-  /* 窄聊天列优先保留输入、上下文和发送；模型仍可通过设置/默认配置管理。 */
-  .model-switcher-root {
+  /* 窄列隐藏 Loom 模型入口；工作站的会话模型只能在这里切换。 */
+  .model-switcher-root:not(.composer-wrap--external *) {
     display: none;
   }
 }
@@ -1490,11 +1490,13 @@
   outline: none;
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
-.composer-popover {
+.composer-popover:not(.context-budget-popover) {
   position: absolute;
   left: 8px;
   right: 8px;
   bottom: calc(100% + 8px);
+}
+.composer-popover {
   max-height: 236px;
   overflow: auto;
   padding: 5px;
@@ -1780,11 +1782,116 @@
 .model-switcher-menu .cmd-row:disabled:focus-visible {
   background: transparent;
 }
+.model-switcher.is-pending {
+  opacity: 0.78;
+}
+.model-switcher__spinner {
+  animation: model-switcher-spin 0.9s linear infinite;
+}
+@keyframes model-switcher-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.model-switcher-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.model-switcher-toolbar__spacer {
+  flex: 1;
+}
+.model-switcher-search {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--muted);
+}
+.model-switcher-search:focus-within {
+  border-color: var(--accent);
+}
+.model-switcher-search__input {
+  min-width: 0;
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  outline: none;
+}
+.model-switcher-search__input::placeholder {
+  color: var(--faint);
+}
+.model-switcher-refresh {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.model-switcher-refresh:hover:not(:disabled),
+.model-switcher-refresh:focus-visible:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border-strong);
+  outline: none;
+}
+.model-switcher-refresh:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .model-switcher-list {
   min-height: 0;
   max-height: 236px;
   overflow-y: auto;
   padding: 5px;
+}
+.model-switcher-item__main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.model-switcher-item__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-switcher-item__check {
+  flex: none;
+  color: var(--accent);
+}
+.model-switcher-item__detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-switcher-footer {
+  flex: none;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
 }
 .model-switcher-thinking {
   flex: none;
@@ -2243,6 +2350,9 @@
   display: grid;
   place-items: center;
 }
+.composer-wrap--external .composer-bar:not(:has(.context-budget-indicator)) .round-send {
+  margin-left: auto;
+}
 .context-budget-indicator {
   position: relative;
   margin-left: auto;
@@ -2318,6 +2428,7 @@
   white-space: nowrap;
 }
 .context-budget-popover {
+  box-sizing: border-box;
   width: min(300px, calc(100vw - 32px));
   padding: 10px;
 }

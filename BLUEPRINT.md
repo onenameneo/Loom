@@ -97,6 +97,22 @@ gbrain = PGLite/Supabase(pgvector) + 向量嵌入 + 语义检索，以 CLI + MCP
 - 系统通知：去重、点击聚焦对应会话、多 agent 聚合面板。
 - 注意：外部链路 schema 半公开、可能随版本变——**防御式解析**；协议链路要做版本守卫。
 
+### 工作站交付顺序与验收门槛
+
+目标是在同一个 Composer 中可靠驱动本地 **Claude Code、Codex、CodeBuddy CLI**。第三项指 CLI 创建的会话，不代表接管 WorkBuddy 桌面助理或复用其登录、历史。三者共用 Loom 会话身份、审批界面和输入组件，保留各自的协议；不把外部会话接入 pi 的画布节点运行时。
+
+| 顺序 | 可独立交付的范围 | 验收门槛 |
+|---|---|---|
+| 1 · Claude/Codex 连接 | 驱动事件先由 registry 更新，再向 renderer 广播；明确区分回合失败和连接终止；保留已确认的原生 ID。 | 用生产 IPC 装配测启动、首条消息、断连、恢复；同一状态不重复广播。分别真机验收批准、拒绝、中断、退出清理。发送结果不确定时不自动重发。 |
+| 2 · 草稿与投递 | 以 Loom 外部会话 ID 隔离窗口内文本及粘贴片段；扩展 `externalAgent:prompt` 为支持纯文本和附件的输入，沿用同一个 Composer。 | Claude A → Codex B → A 后草稿完整；A 的异步失败不覆盖 B 或 A 后续编辑。旧纯文本路径、Loom 聊天及画布回归通过。 |
+| 3 · 图片与 `@文件` | 图片选择、粘贴、移除、纯图发送；文件候选限定本会话 cwd，引用只传路径、不隐式上传文件。主进程复核类型、体积、真实路径；事件记录摘要，不复制图片数据。 | 两个驱动分别实测文本+图、纯图、路径引用；越界、符号链接逃逸、文件消失或图片超限时拒绝并保留草稿。切换会话不会串附件。 |
+| 4 · CodeBuddy 文本会话 | 先验证独立 CLI 的 `--acp`，再接 driver、工具白名单及 IPC；驱动映射文本流、请求、回合结束和会话恢复。未通过前不展示为可用，不因未知工具名退回 Claude。 | 在临时工作目录握手、新建、连续两轮、批准/拒绝、中断、重启后恢复同一 ID。协议模拟测试与真机记录分开；仅有版本输出或握手不足以放行。 |
+| 5 · 按能力显示高级控件 | 模型与推理强度、`/` 命令与 skills、上下文占用分别接入；每项可独立交付。 | 以 provider 接受的值更新 UI；不展示不能执行的命令，也不把上轮 token 用量当作当前上下文占用。CodeBuddy 的图片与文件引用另行验收。 |
+
+**验收样例**：同一项目开两个不同 provider 会话。A 准备图片与文件，B 保留长文本草稿；让 A 在发送时断连。核对 A 的送达状态、待审批和恢复入口，再检查 B 未受影响，交换 provider 重测。CodeBuddy 先复用纯文本场景，通过后才参与附件矩阵。
+
+**CodeBuddy 探测记录（2026-11-22，macOS）**：本机 PATH 未找到 `codebuddy`/`cbc`。WorkBuddy 5.9.3 应用包的 `cli/bin/codebuddy --version` 返回 2.165.0，但从该入口在临时 HOME/cwd 执行 `--acp`，在 `initialize` 前报缺少 `../dist/codebuddy`；应用实际使用的 `cli/dist/codebuddy-lite-wb.mjs` 能响应 `--version`/`--help`，但 `--acp --acp-transport stdio` 启动后无输出即退出。这两条随包入口都不能作为 Loom 的 ACP 服务，且不代表独立发行版不支持 ACP。CodeBuddy 暂不进入工具白名单；下一步使用已安装或经用户同意安装的[官方独立 CLI](https://www.workbuddy.ai/docs/cli/acp)复测。不修改应用包、不读取 WorkBuddy 凭据、不走私有网关。
+
 ## 技术栈
 Electron · React · React Flow(@xyflow/react) · TypeScript · pi-mono(`@earendil-works/pi-ai` + `@earendil-works/pi-agent-core`) · SQLite · Claude API · (P3) gbrain。字体 Geist/Geist Mono/Noto Sans SC（免费）。
 
@@ -113,7 +129,7 @@ Electron · React · React Flow(@xyflow/react) · TypeScript · pi-mono(`@earend
 - **P2 · 画布引擎**（openspec: `canvas-branching-context`）：React Flow 画布 + 片段分支（含手动挂载）+ **自定义 convertToLlm 上下文引擎**，插进 shell 会话面、用 shell 存储。
 - **P3 · 工作站（原「观察哨」，已完成；P5 重构）**（openspec: `agent-monitor`）：曾用进程表扫描（`ps` + `lsof`）被动感知本地 agent，**该链路已在 P5 移除**；现在统一走协议驱动的 Loom 会话 + 本地会话历史只读预览。
 - **P4 · 能力层**：工具/MCP + 记忆（gbrain CLI）+ 打磨。上下文 checkpoint 压缩已先行落入能力层基础设施；发布前仍需真实 Electron/模型长会话 smoke（mounted ancestors、checkpoint inspection、restart recovery、overflow retry）。
-- **P5 · 本地 agent 驱动（进行中，openspec: `agent-protocol-integration`）**：在 Loom 里**主动驱动**本地 Codex/Claude Code 对话——不是接管已在跑的 TUI（做不到），而是由主进程 `spawn` 一个 **headless 协议**子进程收发结构化流：Claude Code 走 `--input/--output-format stream-json`（或官方 Agent SDK）、Codex 走 `codex app-server`（JSON-RPC）；用 **ACP**（Zed 的 Agent Client Protocol）做跨 agent 统一层。此后「节点大脑」可选 pi 或外部 agent，Loom 从思考台升级为**多 agent 编排台**。硬骨头：认证走 CLI 自身登录（不用我们的 key）、**工具批准 UI**（agent 会真读写文件/跑命令，`--permission-prompt-tool stdio`）、每会话绑目录 + 子进程生命周期。MVP：先接**一个** agent（倾向 Codex app-server）+ 目录绑定 + 流式渲染 + 权限弹窗，跑通再抽象 ACP、接第二个。（证据：工作站扫到的 VSCode `claude … --output-format stream-json` 与被过滤的 `codex app-server` 正是这两条协议。）
+- **P5 · 本地 agent 驱动（进行中，openspec: `agent-protocol-integration`、`workstation-projects`）**：Claude Code 与 Codex 使用各自的原生协议；CodeBuddy CLI 是待验证的 ACP 接入目标。输入框和驱动按上方「工作站交付顺序与验收门槛」迭代。
 
 ## 项目要沉淀的能力
 扩展真实 agent runtime 的上下文管线（分支上下文）· 本地 agent 可观测性（ACP 调研 → hooks/日志）· 向量记忆（gbrain）· MCP/工具 · 干净的 Electron 安全架构 · 自建设计系统（双层 token）。
