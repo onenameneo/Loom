@@ -1,6 +1,6 @@
 import { existsSync, writeFileSync } from "fs";
 import { join } from "path";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell, type WebContents } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, shell, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { dbPath, SqliteStore } from "./store/sqliteStore";
 import type { Store } from "./store/store";
@@ -36,6 +36,7 @@ import { FileArtifactRegistry } from "./fileArtifacts";
 import { parseArtifactActionRequest } from "../common/fileArtifacts";
 import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
 import { createRuntimeModelsFromRegistry } from "./modelConfig/runtimeModels";
+import { withCodexOAuthProxy } from "./modelConfig/codexOAuthProxy";
 
 // ---------------------------------------------------------------------------
 // 主进程：持久化(store) + 设置 + 会话 + 画布引擎(pi 多节点)。
@@ -507,6 +508,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  globalThis.fetch = withCodexOAuthProxy(globalThis.fetch, (input, init) => net.fetch(input, init));
   // 开发态更新 Dock 图标（正式包由 electron-builder 写入 bundle，无需此调用）
   if (process.platform === "darwin" && developmentIcon) app.dock?.setIcon(developmentIcon);
   store = new SqliteStore(dbPath(app.getPath("userData")));
