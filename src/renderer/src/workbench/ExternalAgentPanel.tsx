@@ -67,6 +67,7 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
   const [models, setModels] = useState<ExternalModelOption[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsStaleHint, setModelsStaleHint] = useState<string | null>(null);
+  const [modelsError, setModelsError] = useState<{ tool: ExternalAgentTool; cwd?: string; message: string } | null>(null);
   const [pendingModelBySession, setPendingModelBySession] = useState<Record<string, string>>({});
   const [nextTurnHintBySession, setNextTurnHintBySession] = useState<Record<string, boolean>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -131,11 +132,15 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
 
   const modelTool = active?.tool ?? tool;
   const modelCwd = active?.cwd ?? cwd;
+  const currentModelsError = modelsError?.tool === modelTool && modelsError.cwd === (modelCwd || undefined)
+    ? modelsError.message : null;
+  const visibleMessage = message ?? currentModelsError;
   const loadModels = useCallback(
     (targetTool: ExternalAgentTool, targetCwd?: string, forceRefresh = false) => {
       if (!props.onListModels) return;
       const seq = ++modelFetchSeqRef.current;
       setModelsLoading(true);
+      setModelsError(null);
       const call = forceRefresh
         ? props.onListModels(targetTool, targetCwd, { forceRefresh: true })
         : props.onListModels(targetTool, targetCwd);
@@ -149,12 +154,13 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
             );
           } else {
             setModelsStaleHint(null);
-            setMessage(result.message ?? t("composer.noModels"));
+            setModelsError({ tool: targetTool, cwd: targetCwd, message: result.message ?? t("composer.noModels") });
           }
         })
         .catch((error) => {
           if (modelFetchSeqRef.current !== seq) return;
-          setMessage(String((error as Error)?.message ?? error) || t("composer.noModels"));
+          setModelsStaleHint(null);
+          setModelsError({ tool: targetTool, cwd: targetCwd, message: String((error as Error)?.message ?? error) || t("composer.noModels") });
         })
         .finally(() => {
           if (modelFetchSeqRef.current === seq) setModelsLoading(false);
@@ -240,9 +246,14 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
               key={candidate}
               type="button"
               className={buttonClassName(tool === candidate ? "primary" : "default")}
+              disabled={busy}
               onClick={() => {
+                if (candidate === tool) return;
                 setTool(candidate);
                 setModel("");
+                setModels([]);
+                setModelsStaleHint(null);
+                setMessage(null);
               }}
             >
               {TOOL_LABEL[candidate]}
@@ -268,7 +279,7 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
       )}
 
       {!active && cwd && <div className="mb-loom-2 truncate text-[11.5px] text-loom-muted">{cwd}</div>}
-      {message && <div className="mb-loom-2 text-[11.5px] text-loom-err">{message}</div>}
+      {visibleMessage && <div role="alert" className="mb-loom-2 text-[11.5px] text-loom-err">{visibleMessage}</div>}
 
       {!active ? (
         <div className="activity-empty large">从左侧选择一个会话，或使用上方启动新会话。</div>

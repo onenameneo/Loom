@@ -88,6 +88,35 @@ it("shows the active session’s plan and last reported context beside the compo
 });
 
 describe("ExternalAgentPanel model selection", () => {
+  it("does not show a Claude model discovery error after switching to Codex", async () => {
+    const onListModels = vi.fn<NonNullable<ExternalAgentPanelProps["onListModels"]>>(async (tool) =>
+      tool === "claude"
+        ? { ok: false, message: "Claude native process could not be started" }
+        : { ok: true, models: [{ id: "codex-model", name: "Codex model" }] },
+    );
+    render(
+      <ExternalAgentPanel
+        sessions={[]}
+        events={{}}
+        activeId={null}
+        onPickDir={vi.fn(async () => undefined)}
+        onStart={vi.fn(async () => ({ ok: true }))}
+        onStop={vi.fn(async () => {})}
+        onCancel={vi.fn(async () => {})}
+        onPrompt={vi.fn(async () => ({ ok: true }))}
+        onPermission={vi.fn(async () => {})}
+        onAnswer={vi.fn(async () => {})}
+        onListModels={onListModels}
+      />,
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Claude native process");
+    fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+    expect(screen.queryByText("Claude native process could not be started")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "默认模型" }));
+    expect(await screen.findByRole("menuitem", { name: /Codex model/ })).toBeTruthy();
+  });
+
   it("chooses a native model before starting a session", async () => {
     const onListModels = vi.fn(async () => ({
       ok: true,
