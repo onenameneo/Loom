@@ -78,6 +78,27 @@ describe("ClaudeSdkDriver", () => {
     ]);
   });
 
+  it("uses the unpacked native executable for both model probes and session startup", async () => {
+    const executable = "C:\\Loom\\resources\\app.asar.unpacked\\claude.exe";
+    const query = vi.fn<ClaudeSdkModule["query"]>(() => ({
+      supportedModels: async () => [{ value: "sonnet", displayName: "Sonnet" }],
+      interrupt: async () => {},
+      close: () => {},
+      async *[Symbol.asyncIterator]() { yield init(); },
+    }));
+    const driver = new ClaudeSdkDriver(() => {}, async () => ({ query }), () => executable);
+    expect(await driver.listModels({ cwd: "/tmp/project" })).toEqual([{ id: "sonnet", name: "Sonnet" }]);
+    const session = await driver.start({ cwd: "/tmp/project" });
+    try {
+      expect(query).toHaveBeenCalledTimes(2);
+      for (const [params] of query.mock.calls) {
+        expect(params.options?.pathToClaudeCodeExecutable).toBe(executable);
+      }
+    } finally {
+      await driver.dispose(session);
+    }
+  });
+
   it("queues a native image content block without an empty text block", async () => {
     let source!: AsyncIterable<unknown>;
     const sdk = sdkWith([], { interrupt: vi.fn() });
