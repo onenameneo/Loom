@@ -1,7 +1,7 @@
-import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { BookOpen, Brain, Check, ChevronDown, ChevronUp, Copy, FileText, FolderOpen, Pencil, RefreshCcw } from "lucide-react";
+import { BookOpen, Brain, Check, ChevronDown, ChevronUp, Copy, FileText, FolderOpen, ImageIcon, Pencil, RefreshCcw } from "lucide-react";
 import type { FileArtifactRef } from "../../../common/fileArtifacts";
 import { artifactIdFromLink, artifactLink } from "../../../common/fileArtifacts";
 import type { FileMentionRef } from "../../../common/fileMentions";
@@ -22,8 +22,150 @@ export type MsgRole = "user" | "assistant" | "error" | "tool" | "skill" | "check
 export type Density = "compact" | "comfortable";
 type CheckpointInfo = NonNullable<NodeMsg["checkpoint"]>;
 const CHECKPOINT_SUMMARY_LIMIT = 4_000;
-
 const ARTIFACT_COLLAPSE_LIMIT = 5;
+const ARTIFACT_IMAGE_CACHE_LIMIT = 64;
+const artifactImageCache = new Map<string, string>();
+
+function cacheArtifactImage(key: string, dataUrl: string) {
+  if (artifactImageCache.size >= ARTIFACT_IMAGE_CACHE_LIMIT) {
+    const oldest = artifactImageCache.keys().next().value;
+    if (oldest !== undefined) artifactImageCache.delete(oldest);
+  }
+  artifactImageCache.set(key, dataUrl);
+}
+
+function isDirectImageSrc(src: string): boolean {
+  return /^(?:data:image\/|https?:\/\/)/i.test(src.trim());
+}
+
+function MarkdownImage({
+  src,
+  alt,
+  title,
+  artifacts,
+  onArtifactOpen,
+}: {
+  src?: string;
+  alt?: string;
+  title?: string;
+  artifacts: FileArtifactRef[];
+  onArtifactOpen?: (id: string) => void;
+}) {
+  const { t } = useI18n();
+  const rawSrc = typeof src === "string" ? src.trim() : "";
+  const artifact = useMemo(() => {
+    if (!rawSrc) return undefined;
+    const byLinkId = artifactIdFromLink(rawSrc);
+    if (byLinkId) {
+      return artifacts.find((item) => item.id === byLinkId && item.kind === "image");
+    }
+    const matched = artifactForPath(rawSrc, artifacts);
+    return matched?.kind === "image" ? matched : undefined;
+  }, [artifacts, rawSrc]);
+  const cacheKey = artifact ? `${artifact.id}:${artifact.version ?? ""}` : "";
+  const cachedUrl = cacheKey ? artifactImageCache.get(cacheKey) : undefined;
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(cachedUrl ?? null);
+  const [loadFailed, setLoadFailed] = useState(false);
+
+  useEffect(() => {
+    setLoadFailed(false);
+    if (!artifact) {
+      setLoadedUrl(null);
+      return;
+    }
+    if (cachedUrl) {
+      setLoadedUrl(cachedUrl);
+      return;
+    }
+    const readImageData = window.api?.artifacts?.readImageData;
+    if (!readImageData) {
+      setLoadedUrl(null);
+      setLoadFailed(true);
+      return;
+    }
+    let cancelled = false;
+    setLoadedUrl(null);
+    void readImageData(artifact.id)
+      .then((result) => {
+        if (cancelled) return;
+        if (result.ok && result.dataUrl) {
+          cacheArtifactImage(cacheKey, result.dataUrl);
+          setLoadedUrl(result.dataUrl);
+        } else {
+          setLoadFailed(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLoadFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [artifact, cacheKey, cachedUrl]);
+
+  const label = alt || artifact?.name || title || t("message.imageUnavailable");
+
+  if (artifact) {
+    if (loadedUrl && !loadFailed) {
+      return (
+        <button
+          type="button"
+          className="m__md-image-btn nodrag"
+          title={title || label}
+          onClick={() => onArtifactOpen?.(artifact.id)}
+        >
+          <img
+            className="m__md-image"
+            src={loadedUrl}
+            alt={label}
+            onError={() => setLoadFailed(true)}
+          />
+        </button>
+      );
+    }
+    if (!loadFailed) {
+      return (
+        <span className="m__md-image-placeholder" role="status">
+          <ImageIcon size={15} aria-hidden="true" />
+          <span>{label}</span>
+          <small>{t("message.imageLoading")}</small>
+        </span>
+      );
+    }
+    return (
+      <button
+        type="button"
+        className="m__md-image-fallback nodrag"
+        onClick={() => onArtifactOpen?.(artifact.id)}
+      >
+        <ImageIcon size={15} aria-hidden="true" />
+        <span>{label}</span>
+        <small>{t("message.imageUnavailable")}</small>
+      </button>
+    );
+  }
+
+  if (rawSrc && isDirectImageSrc(rawSrc) && !loadFailed) {
+    return (
+      <img
+        className="m__md-image"
+        src={rawSrc}
+        alt={alt ?? ""}
+        title={title}
+        onError={() => setLoadFailed(true)}
+      />
+    );
+  }
+
+  return (
+    <span className="m__md-image-fallback">
+      <ImageIcon size={15} aria-hidden="true" />
+      <span>{label}</span>
+      <small>{t("message.imageUnavailable")}</small>
+    </span>
+  );
+}
+
 function renderCode(
   { className, children }: any,
   artifacts: FileArtifactRef[] = [],
@@ -92,9 +234,19 @@ function markdownComponents(
     onFollowUpSubmit?: (text: string) => void | Promise<void>;
   },
 ) {
+  const imageArtifacts = openUi?.artifacts?.length ? openUi.artifacts : artifacts;
   return {
     ...mdComponents,
     code: (props: any) => renderCode(props, artifacts, onArtifactOpen, openUi),
+    img: ({ src, alt, title }: any) => (
+      <MarkdownImage
+        src={src}
+        alt={alt}
+        title={title}
+        artifacts={imageArtifacts}
+        onArtifactOpen={onArtifactOpen}
+      />
+    ),
     a: ({ href, children }: any) => {
       const artifactId = artifactIdFromLink(href);
       return (
@@ -230,9 +382,10 @@ const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock({
   onArtifactOpen?: (id: string) => void;
   onFollowUpSubmit?: (text: string) => void | Promise<void>;
 }) {
+  const imageArtifacts = openUiArtifacts?.length ? openUiArtifacts : artifacts;
   const remarkPlugins = useMemo<any>(
-    () => [remarkGfm, [remarkArtifactLinks, artifacts ?? []]],
-    [artifacts],
+    () => [remarkGfm, [remarkArtifactLinks, artifacts ?? [], imageArtifacts ?? []]],
+    [artifacts, imageArtifacts],
   );
   const components = useMemo(
     () =>

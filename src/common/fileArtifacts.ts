@@ -41,6 +41,35 @@ export interface FileArtifactActionResult {
 export const ARTIFACT_TABLE_MAX_BYTES = 5 * 1024 * 1024;
 export const ARTIFACT_TABLE_MAX_ROWS = 50_000;
 export const ARTIFACT_TABLE_MAX_COLUMNS = 64;
+export const ARTIFACT_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+
+export type FileArtifactImageMimeType =
+  | "image/png"
+  | "image/jpeg"
+  | "image/gif"
+  | "image/webp"
+  | "image/avif"
+  | "image/svg+xml";
+
+export type FileArtifactImageErrorCode =
+  | "not-found"
+  | "stale"
+  | "unavailable"
+  | "unsupported"
+  | "too-large"
+  | "read-failed";
+
+export interface FileArtifactImageReadRequest {
+  id: string;
+}
+
+export interface FileArtifactImageDataResult {
+  ok: boolean;
+  error?: FileArtifactImageErrorCode;
+  message?: string;
+  mimeType?: FileArtifactImageMimeType;
+  dataUrl?: string;
+}
 
 export type FileArtifactTableCell = string | number | boolean | null;
 
@@ -142,6 +171,14 @@ export function parseArtifactTableReadRequest(value: unknown): FileArtifactTable
   const candidate = asRecord(value, "artifact table request");
   if (Object.prototype.hasOwnProperty.call(candidate, "path") || Object.prototype.hasOwnProperty.call(candidate, "absolutePath")) {
     throw new TypeError("artifact table requests must use an opaque id");
+  }
+  return { id: artifactId(candidate.id) };
+}
+
+export function parseArtifactImageReadRequest(value: unknown): FileArtifactImageReadRequest {
+  const candidate = asRecord(value, "artifact image request");
+  if (Object.prototype.hasOwnProperty.call(candidate, "path") || Object.prototype.hasOwnProperty.call(candidate, "absolutePath")) {
+    throw new TypeError("artifact image requests must use an opaque id");
   }
   return { id: artifactId(candidate.id) };
 }

@@ -9,6 +9,7 @@ import type { LiveTurnEvent, LiveTurnSnapshot } from "../common/liveTurns";
 import type {
   FileArtifactActionRequest,
   FileArtifactActionResult,
+  FileArtifactImageDataResult,
   FileArtifactTableDataResult,
 } from "../common/fileArtifacts";
 import type {
@@ -337,6 +338,8 @@ const api = {
       ipcRenderer.invoke("artifact:action", request),
     readTableData: (id: string): Promise<FileArtifactTableDataResult> =>
       ipcRenderer.invoke("artifact:readTableData", { id }),
+    readImageData: (id: string): Promise<FileArtifactImageDataResult> =>
+      ipcRenderer.invoke("artifact:readImageData", { id }),
   },
   sessions: {
     list: (projectId: string): Promise<any[]> => ipcRenderer.invoke("session:list", projectId),

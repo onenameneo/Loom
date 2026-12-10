@@ -48,3 +48,14 @@ it("discovers quoted and URL-encoded paths with spaces and parentheses", () => {
   expect(discoverArtifactPaths('[查看](<' + file + '>)')).toEqual([file]);
   expect(discoverArtifactPaths('[查看](file://' + encodeURI(file).replaceAll("(", "%28").replaceAll(")", "%29") + ')')).toEqual([file]);
 });
+
+it("discovers relative Markdown image paths inside baseDirs while rejecting traversal outside", () => {
+  const workDir = join(root, "work");
+  mkdirSync(workDir, { recursive: true });
+  const chart = join(workDir, "细菌检出谱_专业图.png");
+  const outside = join(root, "secret.png");
+  writeFileSync(chart, "png");
+  writeFileSync(outside, "png");
+  expect(discoverArtifactPaths("![细菌检出谱三联专业图](细菌检出谱_专业图.png)", [workDir])).toEqual([chart]);
+  expect(discoverArtifactPaths("![越界](../secret.png)", [workDir])).toEqual([]);
+});

@@ -6,6 +6,7 @@ import type { FileListResult, FilePreviewResult, FileSearchRequest, FileSearchRe
 import type {
   FileArtifactActionRequest,
   FileArtifactActionResult,
+  FileArtifactImageDataResult,
   FileArtifactRef,
   FileArtifactTableDataResult,
 } from "../../../common/fileArtifacts";
@@ -648,6 +649,7 @@ declare global {
       artifacts: {
         action: (request: FileArtifactActionRequest) => Promise<FileArtifactActionResult>;
         readTableData: (id: string) => Promise<FileArtifactTableDataResult>;
+        readImageData: (id: string) => Promise<FileArtifactImageDataResult>;
       };
       sessions: {
         list: (projectId: string) => Promise<SessionMeta[]>;

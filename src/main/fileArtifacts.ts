@@ -2,11 +2,14 @@ import { randomUUID } from "node:crypto";
 import { promises as fs, realpathSync, statSync } from "node:fs";
 import { basename, extname, resolve } from "node:path";
 import {
+  ARTIFACT_IMAGE_MAX_BYTES,
   ARTIFACT_TABLE_MAX_BYTES,
   ARTIFACT_TABLE_MAX_COLUMNS,
   ARTIFACT_TABLE_MAX_ROWS,
   type FileArtifactAction,
   type FileArtifactActionResult,
+  type FileArtifactImageDataResult,
+  type FileArtifactImageMimeType,
   type FileArtifactKind,
   type FileArtifactOperation,
   type FileArtifactProjectIdentity,
@@ -43,6 +46,15 @@ const highRiskExtensions = new Set([
 
 const tableExtensions = new Set([".json", ".csv", ".tsv"]);
 
+const imageMimeByExtension: Record<string, FileArtifactImageMimeType> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+  ".svg": "image/svg+xml",
+};
 
 const decimalNumberPattern = /^[+-]?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$|^[+-]?\.[0-9]+(?:[eE][+-]?[0-9]+)?$/;
 
@@ -347,6 +359,56 @@ export class FileArtifactRegistry {
         ok: false,
         error: "read-failed",
         message: "Failed to read table artifact.",
+      };
+    }
+  }
+
+  async readImageData(id: string): Promise<FileArtifactImageDataResult> {
+    const resolved = this.resolve(id, "reveal");
+    if (!resolved.ok) {
+      return {
+        ok: false,
+        error: resolved.error === "open-failed" ? "read-failed" : resolved.error,
+        message: resolved.message,
+      };
+    }
+    const filePath = resolved.record.absolutePath;
+    const mimeType = imageMimeByExtension[extname(filePath).toLowerCase()];
+    if (!mimeType) {
+      return {
+        ok: false,
+        error: "unsupported",
+        message: "Only image artifacts can be read as image data.",
+      };
+    }
+
+    try {
+      const stat = await fs.stat(filePath);
+      if (stat.size > ARTIFACT_IMAGE_MAX_BYTES) {
+        return {
+          ok: false,
+          error: "too-large",
+          message: "Image artifact exceeds the 8 MiB size limit.",
+        };
+      }
+      const buffer = await fs.readFile(filePath);
+      if (buffer.byteLength > ARTIFACT_IMAGE_MAX_BYTES) {
+        return {
+          ok: false,
+          error: "too-large",
+          message: "Image artifact exceeds the 8 MiB size limit.",
+        };
+      }
+      return {
+        ok: true,
+        mimeType,
+        dataUrl: `data:${mimeType};base64,${buffer.toString("base64")}`,
+      };
+    } catch {
+      return {
+        ok: false,
+        error: "read-failed",
+        message: "Failed to read image artifact.",
       };
     }
   }

@@ -408,7 +408,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     };
   }
 
-  function artifactRecordsFromMessage(node: CanvasNode, message: AgentMessage): FileArtifactRecord[] {
+  function artifactRecordsFromMessage(node: CanvasNode, message: AgentMessage, baseDirs: string[] = []): FileArtifactRecord[] {
     if (!deps.fileArtifacts) return [];
     const candidates: Array<{ path: string; operation: FileArtifactOperation }> = [];
     const anyMessage = message as any;
@@ -421,7 +421,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
       }
     }
     if (roleOf(message) === "assistant") {
-      for (const path of discoverArtifactPaths(textOf(message))) candidates.push({ path, operation: "created" });
+      for (const path of discoverArtifactPaths(textOf(message), baseDirs)) candidates.push({ path, operation: "created" });
     }
     const seen = new Set<string>();
     const records: FileArtifactRecord[] = [];
@@ -1451,7 +1451,13 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
         ? [...(store.listMetrics?.({ nodeId: node.id }) ?? [])].reverse().find((metric) => metric.kind === "llm" && metric.turnId === turnId)
         : undefined;
       const turnArtifacts: FileArtifactRecord[] = [];
-      const generatedByMessage = delta.map((message) => artifactRecordsFromMessage(node, message));
+      const projectRoots = store.listProjects().find((candidate) => candidate.id === node.projectId)?.sourceRoots ?? [];
+      const commandCwds = delta
+        .filter((message) => roleOf(message) === "toolResult")
+        .map((message) => (message as { details?: { cwd?: unknown } }).details?.cwd)
+        .filter((cwd): cwd is string => typeof cwd === "string" && isAbsolute(cwd));
+      const turnBaseDirs = [...new Set([...commandCwds, ...projectRoots])];
+      const generatedByMessage = delta.map((message) => artifactRecordsFromMessage(node, message, turnBaseDirs));
       for (const generated of generatedByMessage) {
         for (const artifact of generated) {
           if (!turnArtifacts.some((current) => current.absolutePath === artifact.absolutePath)) turnArtifacts.push(artifact);

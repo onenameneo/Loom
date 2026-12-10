@@ -60,7 +60,7 @@ export function collectStableArtifacts(
 }
 
 /** Operate on parsed nodes so link destinations, images, and code stay intact. */
-export function remarkArtifactLinks(artifacts: FileArtifactRef[] = []) {
+export function remarkArtifactLinks(artifacts: FileArtifactRef[] = [], imageArtifacts: FileArtifactRef[] = artifacts) {
   const identities = [...new Set(artifacts.flatMap((artifact) => [artifact.displayPath, artifact.project?.path, artifact.name]
     .filter((value): value is string => Boolean(value))))].sort((a, b) => b.length - a.length);
   const expression = identities.length ? new RegExp(identities.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g") : null;
@@ -71,7 +71,12 @@ export function remarkArtifactLinks(artifacts: FileArtifactRef[] = []) {
       if (artifact) node.url = artifactLink(artifact);
       return;
     }
-    if (["code", "inlineCode", "image", "imageReference", "linkReference", "html"].includes(node.type)) return;
+    if (node.type === "image") {
+      const artifact = artifactForPath(node.url ?? "", imageArtifacts);
+      if (artifact && artifact.kind === "image") node.url = artifactLink(artifact);
+      return;
+    }
+    if (["code", "inlineCode", "imageReference", "linkReference", "html"].includes(node.type)) return;
     if (!node.children) return;
     node.children = node.children.flatMap((child) => {
       if (child.type !== "text" || !expression) { visit(child); return [child]; }

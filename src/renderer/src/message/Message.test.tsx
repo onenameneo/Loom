@@ -579,4 +579,40 @@ describe("Message OpenUI blocks", () => {
       (window as any).api = previousApi;
     }
   });
+
+  it("renders local Markdown image artifacts via opaque readImageData IPC and falls back cleanly for unregistered paths", async () => {
+    const chartArtifact = {
+      id: "artifact_chart1234",
+      name: "细菌检出谱_专业图.png",
+      displayPath: "/tmp/loom-report/细菌检出谱_专业图.png",
+      kind: "image" as const,
+      operation: "created" as const,
+      status: "available" as const,
+    };
+    const action = vi.fn(async () => ({ ok: true }));
+    const readImageData = vi.fn(async () => ({
+      ok: true,
+      mimeType: "image/png" as const,
+      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    }));
+    const previousApi = (window as any).api;
+    (window as any).api = { artifacts: { action, readImageData } };
+    try {
+      const md = [
+        "![细菌检出谱三联专业图](细菌检出谱_专业图.png)",
+        "",
+        "![未注册本地图](/etc/secret.png)",
+      ].join("\n");
+      render(<Message role="assistant" text={md} artifacts={[chartArtifact]} />);
+      const renderedImg = await screen.findByRole("img", { name: "细菌检出谱三联专业图" });
+      expect(readImageData).toHaveBeenCalledWith("artifact_chart1234");
+      expect(renderedImg.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+      fireEvent.click(renderedImg.closest("button")!);
+      await waitFor(() => expect(action).toHaveBeenCalledWith({ id: "artifact_chart1234", action: "open" }));
+      expect(screen.getByText("未注册本地图")).toBeTruthy();
+      expect(screen.queryByRole("img", { name: "未注册本地图" })).toBeNull();
+    } finally {
+      (window as any).api = previousApi;
+    }
+  });
 });

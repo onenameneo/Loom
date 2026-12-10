@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { ARTIFACT_TABLE_MAX_ROWS, parseArtifactTableReadRequest } from "../common/fileArtifacts";
+import { ARTIFACT_TABLE_MAX_ROWS, parseArtifactImageReadRequest, parseArtifactTableReadRequest } from "../common/fileArtifacts";
 import { FileArtifactRegistry } from "./fileArtifacts";
 
 const tempRoot = join(process.cwd(), ".tmp-file-artifacts-test");
@@ -237,5 +237,29 @@ describe("FileArtifactRegistry.readTableData", () => {
     expect(jsonResult.ok).toBe(true);
     expect(jsonResult.columns).toContain("lateAnnotation");
     expect(jsonResult.rows?.[60]).toEqual({ gene: "G60", score: 60, lateAnnotation: "pathway-X" });
+  });
+
+  it("reads registered image artifacts as data URLs and rejects invalid requests or non-images", async () => {
+    mkdirSync(tempRoot, { recursive: true });
+    const pngFile = join(tempRoot, "细菌检出谱_专业图.png");
+    const txtFile = join(tempRoot, "notes.txt");
+    const pngBytes = Buffer.from("89504e470d0a1a0a", "hex");
+    writeFileSync(pngFile, pngBytes);
+    writeFileSync(txtFile, "plain text");
+
+    const registry = new FileArtifactRegistry();
+    const img = registry.register({ absolutePath: pngFile, kind: "image", operation: "created" });
+    const txt = registry.register({ absolutePath: txtFile, kind: "text", operation: "created" });
+
+    expect(() => parseArtifactImageReadRequest({ id: "artifact_12345678", path: "/etc/passwd" })).toThrow(/opaque id/);
+    expect(() => parseArtifactImageReadRequest({ id: "../etc/passwd" })).toThrow(/invalid/);
+
+    expect(await registry.readImageData(img.ref.id)).toEqual({
+      ok: true,
+      mimeType: "image/png",
+      dataUrl: `data:image/png;base64,${pngBytes.toString("base64")}`,
+    });
+    expect(await registry.readImageData(txt.ref.id)).toMatchObject({ ok: false, error: "unsupported" });
+    expect(await registry.readImageData("artifact_missing01")).toMatchObject({ ok: false, error: "not-found" });
   });
 });

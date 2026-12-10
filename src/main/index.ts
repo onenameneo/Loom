@@ -35,6 +35,7 @@ import { registerMcpIpc } from "./mcp/ipc";
 import { FileArtifactRegistry } from "./fileArtifacts";
 import {
   parseArtifactActionRequest,
+  parseArtifactImageReadRequest,
   parseArtifactTableReadRequest,
 } from "../common/fileArtifacts";
 import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
@@ -356,6 +357,11 @@ function registerIpc() {
     assertRendererSender(event, win);
     const parsed = parseArtifactTableReadRequest(request);
     return fileArtifacts.readTableData(parsed.id);
+  });
+  ipcMain.handle("artifact:readImageData", async (event, request: unknown) => {
+    assertRendererSender(event, win);
+    const parsed = parseArtifactImageReadRequest(request);
+    return fileArtifacts.readImageData(parsed.id);
   });
   ipcMain.handle("session:list", (_e, projectId: string) => {
     return store.listSessions(projectId);
