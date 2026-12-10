@@ -104,4 +104,18 @@ describe("command executor", () => {
     expect(result.blocked).toEqual({ reason: "sandbox_unavailable" });
     expect(result.processState).toBe("blocked");
   });
+
+  it("returns failed_to_start with guidance when spawn throws synchronously (ENAMETOOLONG)", async () => {
+    const result = await createCommandPort({ sandbox: unrestricted }).execute({
+      argv: ["python3 -c " + "x".repeat(2_000)],
+      cwd: process.cwd(),
+      maxOutputChars: 1024,
+      permission,
+      workspaceRoots: [process.cwd()],
+    });
+    expect(result.exitCode).toBeNull();
+    expect(result.processState).toBe("failed_to_start");
+    expect(result.stderr).toContain("ENAMETOOLONG");
+    expect(result.stderr).toContain("argv[0]");
+  });
 });

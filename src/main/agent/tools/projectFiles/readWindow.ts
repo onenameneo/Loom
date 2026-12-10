@@ -104,17 +104,23 @@ export async function buildReadWindow(
   };
 }
 
+function binaryFileError(): Error {
+  return new Error("File appears to be binary or not valid UTF-8; do not use read on binary files.");
+}
+
 async function* decodedFileChunks(filePath: string, signal?: AbortSignal): AsyncIterable<string> {
   const stream = createReadStream(filePath, signal ? { signal } : undefined);
   const decoder = new TextDecoder("utf-8", { fatal: true });
   try {
     for await (const chunk of stream as AsyncIterable<Buffer>) {
       abortIfNeeded(signal);
+      if (chunk.includes(0)) throw binaryFileError();
       yield decoder.decode(chunk, { stream: true });
     }
     yield decoder.decode();
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") throw new Error("Operation aborted");
+    if (error instanceof TypeError) throw binaryFileError();
     throw error;
   }
 }
@@ -127,10 +133,18 @@ export async function readTextWindow(
   abortIfNeeded(options.signal);
   const stat = await fs.stat(filePath);
   abortIfNeeded(options.signal);
-  const chunks = stat.size >= streamMinBytes
-    ? decodedFileChunks(filePath, options.signal)
-    : [new TextDecoder("utf-8", { fatal: true }).decode(
-        await fs.readFile(filePath, options.signal ? { signal: options.signal } : undefined),
-      )];
+  let chunks: AsyncIterable<string> | Iterable<string>;
+  if (stat.size >= streamMinBytes) {
+    chunks = decodedFileChunks(filePath, options.signal);
+  } else {
+    const buffer = await fs.readFile(filePath, options.signal ? { signal: options.signal } : undefined);
+    if (buffer.includes(0)) throw binaryFileError();
+    try {
+      chunks = [new TextDecoder("utf-8", { fatal: true }).decode(buffer)];
+    } catch (error) {
+      if (error instanceof TypeError) throw binaryFileError();
+      throw error;
+    }
+  }
   return buildReadWindow(chunks, options);
 }

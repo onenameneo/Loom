@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { basename, isAbsolute, relative, resolve, sep } from "path";
 import { Type } from "typebox";
 import type { CommandPort } from "../ports";
@@ -39,13 +40,36 @@ function inside(root: string, target: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
+const SCRIPT_EXECUTORS = new Set([
+  "bash", "sh", "zsh", "fish", "dash", "ksh", "csh", "tcsh",
+  "python", "python3", "node", "deno", "bun", "ruby", "perl", "php",
+  "npm", "pnpm", "yarn", "npx", "uv", "pip", "pip3",
+]);
+
+const READONLY_TRUSTED_EXECUTABLES = new Set(["cat", "echo", "head", "ls", "pwd", "rg", "tail", "wc", "which"]);
+const READONLY_GIT_SUBCOMMANDS = new Set(["branch", "diff", "log", "ls-files", "rev-parse", "show", "status"]);
+
 function commandTarget(argv: string[]): string {
+  const executable = basename(argv[0] ?? "").toLowerCase();
+  if (SCRIPT_EXECUTORS.has(executable)) {
+    const digest = createHash("sha256").update(JSON.stringify(argv)).digest("hex").slice(0, 16);
+    return `command:${executable}:${digest}`;
+  }
   return `command:${argv[0] ?? ""}`;
 }
 
 function isTrustedCommand(argv: string[]): boolean {
   const executable = basename(argv[0] ?? "").toLowerCase();
-  return new Set(["bash", "cat", "echo", "find", "git", "ls", "node", "npm", "pnpm", "python", "python3", "rg", "sed", "sh", "vitest", "zsh"]).has(executable);
+  if (READONLY_TRUSTED_EXECUTABLES.has(executable)) return true;
+  if (executable === "git") {
+    const subcommand = argv[1];
+    if (!subcommand || subcommand.startsWith("-")) return false;
+    if (subcommand === "branch" && argv.slice(2).some((arg) => /^-(?:d|D|m|M|c|C|f)$|^--(?:delete|move|copy|force)/.test(arg))) {
+      return false;
+    }
+    return READONLY_GIT_SUBCOMMANDS.has(subcommand);
+  }
+  return false;
 }
 
 function commandProcessState(result: {
@@ -108,7 +132,7 @@ export function createCommandTool(input: {
     label: "Run Command",
     description: "Run an argv-structured local command inside the current Project execution boundary. Declare generated files in outputs so they can be opened from the message.",
     parameters: Type.Object({
-      argv: Type.Array(Type.String(), { description: "Executable and arguments; no shell interpolation." }),
+      argv: Type.Array(Type.String(), { description: "Executable name or path in argv[0] followed by separate argument strings; no shell interpolation. Do not put a full shell command line or multi-line script in argv[0]." }),
       cwd: Type.Optional(Type.String({ description: "Absolute working directory; defaults to the current Project root." })),
       timeoutMs: Type.Optional(Type.Number({ description: "Execution timeout in milliseconds." })),
       outputs: Type.Optional(Type.Array(Type.Object({
@@ -124,13 +148,14 @@ export function createCommandTool(input: {
     permission: {
       request: (args) => {
         const cwd = args.cwd ? resolve(args.cwd) : input.cwd;
+        const allowedRoots = [...input.workspaceRoots, ...(input.writableRoots ?? [])];
         return {
           capability: "command",
           risk: "elevated",
           target: args.argv.join(" ").slice(0, 400),
           normalizedTarget: commandTarget(args.argv),
           trusted: isTrustedCommand(args.argv),
-          targetInWorkspace: input.workspaceRoots.some((root) => inside(root, cwd)),
+          targetInWorkspace: allowedRoots.some((root) => inside(root, cwd)),
           workspaceRoots: input.workspaceRoots,
         };
       },
@@ -157,7 +182,6 @@ export function createCommandTool(input: {
         workspaceRoots: input.workspaceRoots,
         writableRoots: input.writableRoots,
       });
-      const output = [result.stdout, result.stderr].filter(Boolean).join(result.stdout && result.stderr ? "\n" : "");
       const executable = basename(result.argv[0] ?? "").toLowerCase();
       const noMatch = result.exitCode === 1 && (executable === "grep" || executable === "rg") && !result.blocked && !result.timedOut && !result.cancelled;
       const succeeded = result.exitCode === 0 && !result.blocked && !result.timedOut && !result.cancelled;

@@ -7,6 +7,7 @@ import type { SkillCatalogItem } from "./types";
 
 const DEFAULT_LIMIT = 20_000;
 const MAX_LIMIT = 80_000;
+const MAX_SKILL_FILE_BYTES = 2 * 1024 * 1024;
 
 function isInside(root: string, target: string): boolean {
   const rel = relative(root, target);
@@ -42,11 +43,16 @@ export function createSkillReadTool(getSkills: () => SkillCatalogItem[]): Readon
         throw new Error("skill_read path must be SKILL.md, references/*, or assets/* inside the skill root.");
       }
       if (signal?.aborted) throw new Error("Aborted.");
-      const root = resolve(skill.rootPath);
-      const target = resolve(root, rel);
+      const root = await fs.realpath(resolve(skill.rootPath));
+      const lexicalTarget = resolve(root, rel);
+      if (!isInside(root, lexicalTarget)) throw new Error("Resolved path escapes the skill root.");
+      const target = await fs.realpath(lexicalTarget);
       if (!isInside(root, target)) throw new Error("Resolved path escapes the skill root.");
       const stat = await fs.stat(target);
       if (!stat.isFile()) throw new Error("Skill path is not a file.");
+      if (stat.size > MAX_SKILL_FILE_BYTES) {
+        throw new Error(`Skill file exceeds the ${MAX_SKILL_FILE_BYTES} byte read limit.`);
+      }
       const raw = await fs.readFile(target, "utf-8");
       if (signal?.aborted) throw new Error("Aborted.");
       const limited = limitText(raw, cleanLimit(args.limit));

@@ -1,5 +1,6 @@
 import { existsSync, realpathSync } from "fs";
 import { execFile, spawn } from "child_process";
+import { tmpdir } from "os";
 import { delimiter, dirname, isAbsolute, join, sep, win32 } from "path";
 import type { CommandExecutionRequest, CommandExecutionResult, CommandPort } from "../ports";
 
@@ -61,14 +62,31 @@ function commandRuntimeRoots(request: CommandExecutionRequest): string[] {
   return [...roots];
 }
 
+function sandboxTempRoots(request: CommandExecutionRequest): string[] {
+  const candidates = ["/private/tmp", request.env?.TMPDIR, process.env.TMPDIR, tmpdir()].filter(
+    (value): value is string => typeof value === "string" && isAbsolute(value),
+  );
+  const roots = new Set<string>();
+  for (const candidate of candidates) {
+    roots.add(candidate);
+    try {
+      roots.add(realpathSync(candidate));
+    } catch {
+      // Ignore unavailable temp candidates.
+    }
+  }
+  return [...roots];
+}
+
 function macSandboxProfile(request: CommandExecutionRequest): string {
-  const readableRoots = [...new Set([request.cwd, ...request.workspaceRoots, ...(request.writableRoots ?? []), ...commandRuntimeRoots(request)])]
+  const tempRoots = sandboxTempRoots(request);
+  const readableRoots = [...new Set([request.cwd, ...request.workspaceRoots, ...(request.writableRoots ?? []), ...tempRoots, ...commandRuntimeRoots(request)])]
     .filter(isAbsolute)
     .map((root) => `(allow file-read* (subpath "${quoteProfilePath(root)}"))`)
     .join(" ");
   const writableRoots = request.permission.sandboxMode === "read-only"
     ? []
-    : [...new Set([...(request.writableRoots ?? []), ...request.workspaceRoots])]
+    : [...new Set([...(request.writableRoots ?? []), ...request.workspaceRoots, ...tempRoots])]
     .filter(isAbsolute)
     .map((root) => `(allow file-write* (subpath "${quoteProfilePath(root)}"))`)
     .join(" ");
@@ -175,6 +193,15 @@ function blockedResult(request: CommandExecutionRequest, reason: "sandbox_unavai
   };
 }
 
+function formatSpawnError(error: unknown): string {
+  const err = error as NodeJS.ErrnoException | undefined;
+  const message = error instanceof Error ? error.message : String(error);
+  if (err?.code === "ENAMETOOLONG" || message.includes("ENAMETOOLONG")) {
+    return `${message} (argv[0] must be an executable name or path, not a full shell command or inline script; pass arguments as separate argv elements or write long scripts to a file first.)`;
+  }
+  return message;
+}
+
 export function createCommandPort(options: {
   sandbox?: CommandSandboxAdapter;
   platform?: NodeJS.Platform;
@@ -211,12 +238,28 @@ export function createCommandPort(options: {
         let timedOut = false;
         let cancelled = false;
         let settled = false;
-        const child = spawn(wrapped.command, wrapped.args, {
-          cwd: executionRequest.cwd,
-          env,
-          detached: platform !== "win32",
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+        let child: ReturnType<typeof spawn>;
+        try {
+          child = spawn(wrapped.command, wrapped.args, {
+            cwd: executionRequest.cwd,
+            env,
+            detached: platform !== "win32",
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+        } catch (error) {
+          resolve({
+            argv: request.argv,
+            cwd: request.cwd,
+            stdout: "",
+            stderr: formatSpawnError(error),
+            exitCode: null,
+            timedOut: false,
+            cancelled: false,
+            truncated: false,
+            processState: "failed_to_start",
+          });
+          return;
+        }
 
         const finish = (result: CommandExecutionResult) => {
           if (settled) return;
@@ -263,7 +306,7 @@ export function createCommandPort(options: {
           argv: request.argv,
           cwd: request.cwd,
           stdout,
-          stderr: `${stderr}${error.message}`,
+          stderr: `${stderr}${formatSpawnError(error)}`,
           exitCode: null,
           timedOut,
           cancelled,

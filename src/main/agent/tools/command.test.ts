@@ -116,4 +116,26 @@ describe("run_command", () => {
       expect(result.details).toMatchObject({ processState: item.processState, truncation: { truncated: true } });
     }
   });
+
+  it("scopes script executor approval targets by full argv and keeps only read-only commands trusted", async () => {
+    const tool = createCommandTool({
+      command: { execute: async () => { throw new Error("unused"); } },
+      cwd: "/tmp/ws",
+      workspaceRoots: ["/tmp/ws"],
+      writableRoots: ["/tmp/extra"],
+      getPermissionContext: () => permission,
+    });
+    const pyA = await tool.permission!.request({ argv: ["python3", "-c", "print(1)"], cwd: "/tmp/extra" });
+    const pyB = await tool.permission!.request({ argv: ["python3", "-c", "print(2)"], cwd: "/tmp/extra" });
+    const bashReq = await tool.permission!.request({ argv: ["bash", "-c", "rm -rf /"] });
+    const gitStatus = await tool.permission!.request({ argv: ["git", "status"] });
+    const gitDelete = await tool.permission!.request({ argv: ["git", "branch", "-D", "main"] });
+
+    expect(pyA.trusted).toBe(false);
+    expect(pyA.targetInWorkspace).toBe(true);
+    expect(pyA.normalizedTarget).not.toBe(pyB.normalizedTarget);
+    expect(bashReq.trusted).toBe(false);
+    expect(gitStatus.trusted).toBe(true);
+    expect(gitDelete.trusted).toBe(false);
+  });
 });

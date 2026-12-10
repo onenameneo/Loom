@@ -247,4 +247,36 @@ describe("createApprovalGate", () => {
     })).resolves.toBeUndefined();
     expect(eventLog.items).toHaveLength(0);
   });
+
+  it("fails closed with a block decision when permission.request throws", async () => {
+    const eventLog = events();
+    const failingTool: AgentTool<{ path: string }> = {
+      ...mutationTool,
+      permission: {
+        request: async () => {
+          throw new Error("Parent directory does not exist; pass createParents: true to create it.");
+        },
+        preview: () => ({ title: "Write" }),
+      },
+    };
+    const gate = createApprovalGate({
+      approvals: createApprovalBroker({ events: eventLog.sink, clock: { now: () => 1 } }),
+      policies: createApprovalPolicyStore(),
+      getTool: () => failingTool,
+      setAwaitingApproval: () => true,
+      setRunning: () => true,
+    });
+
+    await expect(gate.onToolCall?.({
+      nodeId: "n1",
+      turnId: "t1",
+      toolName: "write",
+      toolCallId: "tc-bad",
+      args: { path: "missing/a.txt" },
+    })).resolves.toEqual({
+      block: true,
+      reason: "Parent directory does not exist; pass createParents: true to create it.",
+    });
+    expect(eventLog.items).toHaveLength(0);
+  });
 });

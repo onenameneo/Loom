@@ -42,4 +42,30 @@ describe("web_fetch tool", () => {
     const tool = createWebFetchTool();
     await expect(tool.execute({ toolCallId: "fetch-2", args: { url: "file:///tmp/a" } })).rejects.toThrow(/HTTP/);
   });
+
+  it("declares network permission, blocks private/local hosts and SSRF redirects, and marks HTTP errors", async () => {
+    const fetchImpl = vi.fn(async (input: unknown) => {
+      const target = String(input);
+      if (target === "https://example.com/redirect-private") {
+        return new Response("", { status: 302, headers: { location: "http://127.0.0.1/secret" } });
+      }
+      if (target === "https://example.com/missing") {
+        return new Response("Not Found", { status: 404, statusText: "Not Found", headers: { "content-type": "text/plain" } });
+      }
+      return new Response("ok", { status: 200, headers: { "content-type": "text/plain" } });
+    }) as unknown as typeof fetch;
+    const tool = createWebFetchTool(fetchImpl);
+
+    expect(await tool.permission?.request({ url: "https://example.com/docs" })).toMatchObject({
+      capability: "network",
+      normalizedTarget: "network:https://example.com",
+    });
+    await expect(tool.execute({ toolCallId: "fetch-local", args: { url: "http://localhost:3000/a" } })).rejects.toThrow(/Blocked local or private host/);
+    await expect(tool.execute({ toolCallId: "fetch-meta", args: { url: "http://169.254.169.254/latest" } })).rejects.toThrow(/Blocked local or private host/);
+    await expect(tool.execute({ toolCallId: "fetch-redir", args: { url: "https://example.com/redirect-private" } })).rejects.toThrow(/Blocked local or private host/);
+
+    const missing = await tool.execute({ toolCallId: "fetch-404", args: { url: "https://example.com/missing" } });
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("HTTP 404") });
+  });
 });

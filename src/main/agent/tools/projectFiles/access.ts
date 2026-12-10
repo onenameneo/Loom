@@ -117,30 +117,82 @@ export async function resolveExistingFile(root: ProjectRoot, inputPath: string):
   };
 }
 
-export async function resolveMutationTarget(root: ProjectRoot, inputPath: string): Promise<ProjectFileTarget> {
+async function resolveParentForMutation(
+  lexical: string,
+  createParents: boolean,
+  root?: ProjectRoot,
+): Promise<{ parentRealPath: string; missingParent: boolean }> {
+  const parent = dirname(lexical);
+  try {
+    const parentRealPath = await fs.realpath(parent);
+    if (root && !isInside(root.realPath, parentRealPath)) {
+      throw new Error("Path is outside this Project's source roots.");
+    }
+    return { parentRealPath, missingParent: false };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (!createParents) {
+      throw new Error("Parent directory does not exist; pass createParents: true to create it.");
+    }
+  }
+
+  // Walk upward to the closest existing ancestor so we verify symlink containment
+  // without creating any directories during permission checks.
+  const trailingSegments: string[] = [];
+  let cursor = parent;
+  while (true) {
+    try {
+      const ancestorReal = await fs.realpath(cursor);
+      const ancestorStat = await fs.stat(ancestorReal);
+      if (!ancestorStat.isDirectory()) {
+        throw new Error("Parent path component is not a directory.");
+      }
+      if (root && !isInside(root.realPath, ancestorReal)) {
+        throw new Error("Path is outside this Project's source roots.");
+      }
+      const parentRealPath = join(ancestorReal, ...trailingSegments.reverse());
+      if (root && !isInside(root.realPath, parentRealPath)) {
+        throw new Error("Path is outside this Project's source roots.");
+      }
+      return { parentRealPath, missingParent: true };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const next = dirname(cursor);
+      if (next === cursor) throw new Error("Parent directory does not exist or cannot be accessed.");
+      trailingSegments.push(basename(cursor));
+      cursor = next;
+    }
+  }
+}
+
+export async function resolveMutationTarget(
+  root: ProjectRoot,
+  inputPath: string,
+  options: { createParents?: boolean } = {},
+): Promise<ProjectFileTarget> {
   const lexical = resolve(root.realPath, inputPath);
   if (!isInside(root.realPath, lexical) && !isInside(root.configuredPath, lexical)) {
     throw new Error("Path is outside this Project's source roots.");
   }
-  const parent = dirname(lexical);
-  const parentRealPath = await fs.realpath(parent);
-  if (!isInside(root.realPath, parentRealPath)) throw new Error("Path is outside this Project's source roots.");
+  const { parentRealPath, missingParent } = await resolveParentForMutation(lexical, Boolean(options.createParents), root);
 
   let exists = false;
   let version: string | undefined;
   let absolutePath = join(parentRealPath, basename(lexical));
-  try {
-    const lstat = await fs.lstat(absolutePath);
-    exists = true;
-    if (lstat.isSymbolicLink()) throw new Error("Mutation target must not be a symbolic link.");
-    const realPath = await fs.realpath(absolutePath);
-    if (!isInside(root.realPath, realPath)) throw new Error("Path is outside this Project's source roots.");
-    const stat = await fs.stat(realPath);
-    if (!stat.isFile()) throw new Error("Mutation target must be a regular file.");
-    absolutePath = realPath;
-    version = fileVersion(stat);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  if (!missingParent) {
+    try {
+      const lstat = await fs.lstat(absolutePath);
+      exists = true;
+      if (lstat.isSymbolicLink()) throw new Error("Mutation target must not be a symbolic link.");
+      const realPath = await fs.realpath(absolutePath);
+      if (!isInside(root.realPath, realPath)) throw new Error("Path is outside this Project's source roots.");
+      const stat = await fs.stat(realPath);
+      if (!stat.isFile()) throw new Error("Mutation target must be a regular file.");
+      absolutePath = realPath;
+      version = fileVersion(stat);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
   }
 
   return {
@@ -185,33 +237,32 @@ export async function resolveExternalExistingFile(inputPath: string): Promise<Ex
   };
 }
 
-export async function resolveExternalMutationTarget(inputPath: string): Promise<ExternalFileTarget> {
+export async function resolveExternalMutationTarget(
+  inputPath: string,
+  options: { createParents?: boolean } = {},
+): Promise<ExternalFileTarget> {
   const lexical = resolve(inputPath);
-  const parent = dirname(lexical);
-  let parentRealPath: string;
-  try {
-    parentRealPath = await fs.realpath(parent);
-  } catch {
-    throw new Error("Parent directory does not exist or cannot be accessed.");
-  }
+  const { parentRealPath, missingParent } = await resolveParentForMutation(lexical, Boolean(options.createParents));
 
   const absolutePath = join(parentRealPath, basename(lexical));
-  try {
-    const lstat = await fs.lstat(absolutePath);
-    if (lstat.isSymbolicLink()) throw new Error("Mutation target must not be a symbolic link.");
-    if (!lstat.isFile()) throw new Error("Mutation target must be a regular file.");
-    const realPath = await fs.realpath(absolutePath);
-    const stat = await fs.stat(realPath);
-    return {
-      kind: "external",
-      absolutePath: realPath,
-      relativePath: realPath,
-      canonicalKey: `external\u0000${realPath}`,
-      exists: true,
-      version: fileVersion(stat),
-    };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  if (!missingParent) {
+    try {
+      const lstat = await fs.lstat(absolutePath);
+      if (lstat.isSymbolicLink()) throw new Error("Mutation target must not be a symbolic link.");
+      if (!lstat.isFile()) throw new Error("Mutation target must be a regular file.");
+      const realPath = await fs.realpath(absolutePath);
+      const stat = await fs.stat(realPath);
+      return {
+        kind: "external",
+        absolutePath: realPath,
+        relativePath: realPath,
+        canonicalKey: `external\u0000${realPath}`,
+        exists: true,
+        version: fileVersion(stat),
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
 
   return {

@@ -1,4 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ImageContent, Message, TextContent } from "@earendil-works/pi-ai";
@@ -841,6 +842,8 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     return store.listProjects().find((project) => project.id === node.projectId)?.sourceRoots ?? [];
   }
 
+  const todoWritesInFlight = new Set<string>();
+
   function toolsFor(nodeId: string): AgentTool[] {
     const node = loadNode(nodeId);
     if (isDelegatedNode(node)) {
@@ -865,21 +868,21 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
           createSkillReadTool(() => catalogFor(nodeId).activeSkills),
         ]
       : [];
+    const writableRoots = store.getSettings().permissions.writableRoots;
     const commandTools = deps.command
       ? [createCommandTool({
           command: deps.command,
-          cwd: sourceRoots[0] ?? process.cwd(),
+          cwd: sourceRoots[0] ?? writableRoots?.[0] ?? tmpdir(),
           workspaceRoots: sourceRoots,
-          writableRoots: store.getSettings().permissions.writableRoots,
+          writableRoots,
           getPermissionContext: () => ({ ...store.getSettings().permissions }),
         })]
       : [];
-    let todoWriteInFlight = false;
     const todoTool = createWriteTodosTool(async (args, ctx) => {
-      if (todoWriteInFlight) return { content: [{ type: "text" as const, text: "A todo update is already in progress; retry after it completes." }], details: { concurrent: true }, isError: true };
-      todoWriteInFlight = true;
+      if (todoWritesInFlight.has(nodeId)) return { content: [{ type: "text" as const, text: "A todo update is already in progress; retry after it completes." }], details: { concurrent: true }, isError: true };
+      todoWritesInFlight.add(nodeId);
       try { return await updateTodoPlan(nodeId, args.todos, ctx); }
-      finally { todoWriteInFlight = false; }
+      finally { todoWritesInFlight.delete(nodeId); }
     });
     return [...tools.list(), createTaskTool(node), offerChoicesTool, offerBranchesTool, ...(deps.mcp?.toolsForSync(nodeId) ?? []).filter(tool => tool.name !== offerChoicesTool.name && tool.name !== offerBranchesTool.name), todoTool, ...skillTools, ...createProjectFileTools(sourceRoots, {
       memory,
@@ -952,7 +955,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     createApprovalGate({
       approvals,
       policies,
-      getTool: (nodeId, name) => toolsFor(nodeId).find((tool) => tool.name === name),
+      getTool: (nodeId, name) => tools.get(name) ?? toolsFor(nodeId).find((tool) => tool.name === name),
       setAwaitingApproval: (nodeId, turnId, approval) => queries.setAwaitingApproval(nodeId, turnId, approval),
       setRunning: (nodeId, turnId) => queries.setRunning(nodeId, turnId),
       getPermissionContext: () => store.getSettings().permissions,

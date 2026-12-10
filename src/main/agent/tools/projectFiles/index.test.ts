@@ -500,4 +500,45 @@ describe("project coding tools", () => {
     await blocked;
     expect(log).toEqual(["a-start", "b", "a-end"]);
   });
+
+  it("declares expectedVersion as required in the edit tool schema", () => {
+    const root = projectRoot();
+    const edit = mutationTool(root, "edit");
+    expect((edit.parameters as { required?: string[] }).required).toContain("expectedVersion");
+  });
+
+  it("skips unsafe symlinks, gitignored outputs, and oversized files in find/grep, supports write createParents, and gives clear binary read errors", async () => {
+    const root = projectRoot();
+    const outside = mkdtempSync(join(tmpdir(), "loom-project-skip-"));
+    dirs.push(outside);
+    writeFileSync(join(outside, "secret.ts"), "needle secret", "utf-8");
+    symlinkSync(join(outside, "secret.ts"), join(root, "src", "escape.ts"));
+    symlinkSync(join(root, "src", "non-existent.ts"), join(root, "src", "dangling.ts"));
+    writeFileSync(join(root, ".gitignore"), "dist/\n", "utf-8");
+    mkdirSync(join(root, "dist"), { recursive: true });
+    writeFileSync(join(root, "dist", "bundle.ts"), "needle dist", "utf-8");
+    writeFileSync(join(root, "src", "huge.txt"), "needle\n".repeat(400_000), "utf-8");
+    writeFileSync(join(root, "src", "image.bin"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+
+    const find = tool(root, "project_find_files");
+    const found = await find.execute({ toolCallId: "t-find", args: { pattern: "**/*.ts" } });
+    expect((found.content[0] as { text: string }).text).toContain("src/index.ts");
+    expect((found.content[0] as { text: string }).text).not.toContain("escape.ts");
+    expect((found.content[0] as { text: string }).text).not.toContain("dist/bundle.ts");
+
+    const grep = tool(root, "project_grep");
+    const grepped = await grep.execute({ toolCallId: "t-grep", args: { pattern: "needle", literal: true } });
+    expect((grepped.content[0] as { text: string }).text).toContain("src/index.ts");
+    expect((grepped.content[0] as { text: string }).text).not.toContain("dist/bundle.ts");
+    expect((grepped.content[0] as { text: string }).text).not.toContain("src/huge.txt");
+
+    const read = tool(root, "read");
+    await expect(read.execute({ toolCallId: "t-bin", args: { path: "src/image.bin" } })).rejects.toThrow(/binary/i);
+
+    const write = mutationTool(root, "write");
+    await expect(write.execute({ toolCallId: "t-no-parent", args: { path: "nested/a/b.txt", content: "hi" } })).rejects.toThrow(/createParents/);
+    const created = await write.execute({ toolCallId: "t-with-parent", args: { path: "nested/a/b.txt", content: "hi\n", createParents: true } });
+    expect(created.isError).toBe(false);
+    expect(readFileSync(join(root, "nested", "a", "b.txt"), "utf-8")).toBe("hi\n");
+  });
 });

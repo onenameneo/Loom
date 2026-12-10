@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { describe, expect, it } from "vitest";
@@ -133,6 +133,10 @@ describe("skill_read", () => {
         content: [{ type: "text", text: "source notes" }],
       });
       await expect(tool.execute({ toolCallId: "t2", args: { skillId: "research", path: "../secret.txt" } })).rejects.toThrow("path");
+      const outside = join(root, "outside-secret.txt");
+      writeFileSync(outside, "top-secret", "utf-8");
+      symlinkSync(outside, join(skillRoot, "references", "escape.md"));
+      await expect(tool.execute({ toolCallId: "t3", args: { skillId: "research", path: "references/escape.md" } })).rejects.toThrow(/escapes/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

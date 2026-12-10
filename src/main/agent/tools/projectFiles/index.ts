@@ -1,5 +1,5 @@
 import { promises as fs } from "fs";
-import { isAbsolute, join, relative, resolve } from "path";
+import { dirname, isAbsolute, join, relative, resolve } from "path";
 import { Type } from "typebox";
 import type { AgentTool, ReadonlyAgentTool } from "../../core/tool";
 import { textResult } from "../../core/tool";
@@ -43,6 +43,7 @@ import {
 
 const DEFAULT_FIND_LIMIT = 500;
 const DEFAULT_GREP_LIMIT = 100;
+const MAX_GREP_FILE_BYTES = 2 * 1024 * 1024;
 
 function globRegex(pattern: string): RegExp {
   let source = "^";
@@ -129,15 +130,16 @@ async function resolveMutationTargetForTool(
   pathArg: string,
   operation: "write" | "edit",
   options: ProjectFileToolOptions,
+  createParents = false,
 ): Promise<FileTarget> {
   if (!rootArg && isAbsolute(pathArg)) {
     const projectRoot = await findProjectRootForAbsolute(sourceRoots, pathArg);
-    if (projectRoot) return resolveMutationTarget(projectRoot, pathArg);
+    if (projectRoot) return resolveMutationTarget(projectRoot, pathArg, { createParents });
     if (!canAccessExternal(pathArg, options)) throw externalPathPermissionError(operation);
-    return resolveExternalMutationTarget(pathArg);
+    return resolveExternalMutationTarget(pathArg, { createParents });
   }
   const root = await selectProjectRoot(sourceRoots, rootArg);
-  return resolveMutationTarget(root, pathArg);
+  return resolveMutationTarget(root, pathArg, { createParents });
 }
 
 async function resolveExistingMutationTargetForTool(
@@ -298,7 +300,10 @@ export function createProjectFileTools(sourceRoots: string[], options: ProjectFi
       if (args.pattern === undefined) return listDirectory(root, args.path, args.limit, signal);
       const pattern = globRegex(args.pattern);
       const limit = boundedInteger(args.limit, DEFAULT_FIND_LIMIT, MAX_ENTRIES);
-      const walked = await walkProjectFiles(root, args.path, signal);
+      const walked = await walkProjectFiles(root, args.path, signal, {
+        skipUnsafeSymlinks: true,
+        respectGitignore: true,
+      });
       const lines: string[] = [];
       let reason: string | undefined = walked.scanLimitReached ? "scan" : undefined;
       for (const file of walked.files) {
@@ -349,7 +354,10 @@ export function createProjectFileTools(sourceRoots: string[], options: ProjectFi
       const filter = args.glob ? globRegex(args.glob) : undefined;
       const context = boundedInteger(args.context, 0, 20, 0);
       const limit = boundedInteger(args.limit, DEFAULT_GREP_LIMIT, MAX_ENTRIES);
-      const walked = await walkProjectFiles(root, args.path, signal);
+      const walked = await walkProjectFiles(root, args.path, signal, {
+        skipUnsafeSymlinks: true,
+        respectGitignore: true,
+      });
       const lines: string[] = [];
       let matches = 0;
       let reason: string | undefined = walked.scanLimitReached ? "scan" : undefined;
@@ -358,7 +366,11 @@ export function createProjectFileTools(sourceRoots: string[], options: ProjectFi
         if (filter && !filter.test(file.relativePath)) continue;
         let text: string;
         try {
-          text = textFromBuffer(await fs.readFile(file.absolutePath));
+          const stat = await fs.stat(file.absolutePath);
+          if (!stat.isFile() || stat.size > MAX_GREP_FILE_BYTES) continue;
+          const buffer = await fs.readFile(file.absolutePath);
+          if (buffer.includes(0)) continue;
+          text = textFromBuffer(buffer);
         } catch {
           continue;
         }
@@ -403,6 +415,7 @@ interface WriteArgs {
   path: string;
   content: string;
   overwrite?: boolean;
+  createParents?: boolean;
   expectedVersion?: string;
 }
 
@@ -442,9 +455,11 @@ async function mutationPermissionRequest(
   sourceRoots: string[],
   root: string | undefined,
   path: string,
+  operation: "write" | "edit",
   options: ProjectFileToolOptions,
+  createParents = false,
 ): Promise<PermissionRequest> {
-  const normalizedTarget = await canonicalMutationTargetFor(sourceRoots, root, path, options);
+  const normalizedTarget = await canonicalMutationTargetFor(sourceRoots, root, path, operation, options, createParents);
   return {
     capability: "write",
     risk: "elevated",
@@ -459,19 +474,16 @@ async function canonicalMutationTargetFor(
   sourceRoots: string[],
   rootArg: string | undefined,
   pathArg: string,
+  operation: "write" | "edit",
   options: ProjectFileToolOptions,
+  createParents = false,
 ): Promise<string> {
   const memory = options.memory;
   if (isMemoryRoot(rootArg)) {
     if (!memory) throw new Error("Memory tools are unavailable because long-term memory is disabled.");
     return memory.resolveTarget(rootArg, pathArg);
   }
-  if (!rootArg && isAbsolute(pathArg)) {
-    const target = await resolveMutationTargetForTool(sourceRoots, rootArg, pathArg, "write", options);
-    if (target.kind === "external") return canonicalExternalApprovalTarget(target.absolutePath);
-    return canonicalApprovalTarget(target);
-  }
-  const target = await resolveMutationTargetForTool(sourceRoots, rootArg, pathArg, "write", options);
+  const target = await resolveMutationTargetForTool(sourceRoots, rootArg, pathArg, operation, options, createParents);
   if (target.kind === "external") return canonicalExternalApprovalTarget(target.absolutePath);
   return canonicalApprovalTarget(target);
 }
@@ -532,17 +544,18 @@ export function createProjectMutationTools(sourceRoots: string[], options: Proje
   const writeFile: AgentTool<WriteArgs, unknown> = {
     name: "write",
     label: "Write File",
-    description: "Create or explicitly overwrite a UTF-8 text file inside a Project, external absolute path in danger-full-access, or logical memory root. Use absolute paths for Project and external files; read existing files first and pass expectedVersion.",
+    description: "Create or explicitly overwrite a UTF-8 text file inside a Project, external absolute path in danger-full-access, or logical memory root. Use absolute paths for Project and external files; to overwrite an existing file, read it first and pass both overwrite: true and expectedVersion. Pass createParents: true to create missing parent directories.",
     parameters: Type.Object({
       root: Type.Optional(Type.String({ description: "project:0 or one of memory:user, memory:project, memory:candidates. Omit for an absolute external path in danger-full-access." })),
       path: Type.String({ description: "Absolute path for Project or external files. A relative path is only valid with an explicit Project or memory root." }),
       content: Type.String({ description: "UTF-8 text content to write." }),
       overwrite: Type.Optional(Type.Boolean({ description: "Required to replace an existing file." })),
-      expectedVersion: Type.Optional(Type.String({ description: "Version returned by read; rejects stale writes." })),
+      createParents: Type.Optional(Type.Boolean({ description: "Create missing parent directories inside the allowed root." })),
+      expectedVersion: Type.Optional(Type.String({ description: "Version returned by read or previous write/edit; required when overwriting an existing file." })),
     }),
     readOnly: false,
     permission: {
-      request: (args) => mutationPermissionRequest(sourceRoots, args.root, args.path, options),
+      request: (args) => mutationPermissionRequest(sourceRoots, args.root, args.path, "write", options, args.createParents === true),
       preview: (args) => ({
         title: args.overwrite ? `Overwrite ${args.path}` : `Create ${args.path}`,
         args: mutationPreviewSummary(args, "write"),
@@ -555,15 +568,19 @@ export function createProjectMutationTools(sourceRoots: string[], options: Proje
         const result = await options.memory.write({ root: args.root, path: args.path, content: args.content, overwrite: args.overwrite, expectedVersion: args.expectedVersion });
         return textResult(`Memory file ${result.operation === "create" ? "created" : "overwritten"}: ${result.path}\n\n${modelVisibleVersion(result.version)}`, result);
       }
-      const target = await resolveMutationTargetForTool(sourceRoots, args.root, args.path, "write", options);
+      const createParents = args.createParents === true;
+      const target = await resolveMutationTargetForTool(sourceRoots, args.root, args.path, "write", options, createParents);
       return withFileMutationQueue(target.canonicalKey, async () => {
         abortIfNeeded(signal);
-        const current = await resolveMutationTargetForTool(sourceRoots, args.root, args.path, "write", options);
+        const current = await resolveMutationTargetForTool(sourceRoots, args.root, args.path, "write", options, createParents);
         if (current.exists && args.overwrite !== true) throw new Error("Target file already exists; pass overwrite: true to replace it.");
         assertExpectedVersion(current, args.expectedVersion, "write", current.exists);
         const before = current.exists ? await readBoundedUtf8(current.absolutePath, MAX_MUTATION_DIFF_INPUT_BYTES, signal) : "";
         abortIfNeeded(signal);
         await assertCurrentExpectedVersion(current.absolutePath, args.expectedVersion, "write");
+        if (createParents) {
+          await fs.mkdir(dirname(current.absolutePath), { recursive: true });
+        }
         await atomicReplaceUtf8(current.absolutePath, args.content, signal);
         const diff = before === null
           ? { text: `[diff omitted: existing file exceeds ${MAX_MUTATION_DIFF_INPUT_BYTES} bytes or is unavailable]`, truncated: true }
@@ -587,18 +604,18 @@ export function createProjectMutationTools(sourceRoots: string[], options: Proje
   const editFile: AgentTool<EditArgs, unknown> = {
     name: "edit",
     label: "Edit File",
-    description: "Edit one existing UTF-8 Project, external absolute file in danger-full-access, or memory file by exact oldText/newText replacement. Read the file first and pass expectedVersion.",
+    description: "Edit one existing UTF-8 Project, external absolute file in danger-full-access, or memory file by exact oldText/newText replacement. Always pass the [File version: ...] token from read or the previous write/edit as expectedVersion.",
     parameters: Type.Object({
       root: Type.Optional(Type.String({ description: "project:0 or one of memory:user, memory:project, memory:candidates. Omit for an absolute external path in danger-full-access." })),
       path: Type.String({ description: "Absolute path for Project or external files. A relative path is only valid with an explicit Project or memory root." }),
       oldText: Type.String({ description: "Exact text to replace. Must match once unless replaceAll is true." }),
       newText: Type.String({ description: "Replacement text." }),
       replaceAll: Type.Optional(Type.Boolean({ description: "Replace all matches instead of requiring exactly one." })),
-      expectedVersion: Type.Optional(Type.String({ description: "Version returned by read; rejects stale edits." })),
+      expectedVersion: Type.String({ description: "Required version token returned by read or the previous write/edit; rejects stale edits." }),
     }),
     readOnly: false,
     permission: {
-      request: (args) => mutationPermissionRequest(sourceRoots, args.root, args.path, options),
+      request: (args) => mutationPermissionRequest(sourceRoots, args.root, args.path, "edit", options),
       preview: (args) => ({
         title: `Edit ${args.path}`,
         args: mutationPreviewSummary(args, "edit"),

@@ -25,7 +25,12 @@ export function createApprovalGate(deps: {
     let risk: PermissionRisk | undefined;
     let preview: { title: string; description?: string; args?: unknown } = { title: ctx.toolName };
     if (tool.permission) {
-      const request = await tool.permission.request(args);
+      let request: Awaited<ReturnType<typeof tool.permission.request>>;
+      try {
+        request = await tool.permission.request(args);
+      } catch (error) {
+        return { block: true, reason: error instanceof Error ? error.message : String(error) };
+      }
       capability = request.capability;
       risk = request.risk;
       const evaluated = evaluatePermission(permission, request);
@@ -44,7 +49,11 @@ export function createApprovalGate(deps: {
       }
       target = evaluated.normalizedTarget;
       reason = evaluated.reason ?? reason;
-      preview = tool.permission.preview(args);
+      try {
+        preview = tool.permission.preview(args);
+      } catch {
+        preview = { title: ctx.toolName };
+      }
     }
     if (deps.policies.isAllowed({ nodeId: ctx.nodeId, toolName: ctx.toolName, target })) return undefined;
     const pending = deps.approvals.request({
