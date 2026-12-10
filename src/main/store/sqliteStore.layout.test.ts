@@ -4,12 +4,57 @@ import { join } from "path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { SqliteStore } from "./sqliteStore";
+import type { PersistedMessage } from "./store";
+import { normalizeToolEvent } from "../agent/hooks/events/toolLifecycle";
 import { createLoomContextCheckpoint, createLoomFrozenBranchSummary } from "../agent/core/messages";
 
 const dirs: string[] = [];
 
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+it("preserves full research choices and the user message selection across reopen", () => {
+  const dir = mkdtempSync(join(tmpdir(), "loom-research-choices-"));
+  dirs.push(dir);
+  const file = join(dir, "loom.db");
+  const store = new SqliteStore(file);
+  const project = store.createProject({ name: "Project", sourceRoots: [dir] });
+  const node = store.createNode({ projectId: project.id, title: "Research" });
+  const options = ["Methods", "Evidence", "Limitations", "Replication"].map((topic) => ({
+    id: topic.toLowerCase(), text: `${topic}: ${"Study the supporting data. ".repeat(20)}${topic}.`,
+  }));
+  const details = { kind: "researchChoices", version: 1, question: "What should we explore?", options };
+  const result = {
+    role: "toolResult" as const, toolName: "offer_choices", toolCallId: "call-offer", isError: false,
+    content: [{ type: "text" as const, text: [details.question, ...options.map((o) => o.text)].join("\n") }],
+    details, timestamp: 1,
+  };
+  const preview = normalizeToolEvent({ type: "tool_execution_end", toolName: result.toolName,
+    toolCallId: result.toolCallId, result, isError: false });
+  expect(preview?.details?.truncated).toBe(true);
+
+  const source = { id: "msg-offer", seq: 0, role: result.role, content: result } satisfies PersistedMessage;
+  store.appendMessages(node.id, [source]);
+  expect(store.listMessages(node.id)).toEqual([source]);
+
+  const selected = options[3];
+  const reply = {
+    id: "msg-reply", seq: 1, role: "user",
+    content: { role: "user", content: selected.text, timestamp: 2 },
+    meta: { researchChoice: { sourceId: source.id, optionId: selected.id } },
+  } satisfies PersistedMessage;
+  store.appendMessages(node.id, [reply]);
+  const saved = store.listMessages(node.id);
+  expect(saved).toEqual([source, reply]);
+  (store as any).db.close();
+
+  const reopened = new SqliteStore(file);
+  try {
+    expect(reopened.getNode(node.id)?.messages).toEqual(saved);
+  } finally {
+    (reopened as any).db.close();
+  }
 });
 
 describe("SqliteStore node layouts", () => {

@@ -10,6 +10,7 @@ import { Composer, type ComposerImage } from "../composer/Composer";
 import { SelectionNoteCapture, addSelectionContextNote } from "../composer/SelectionContextNotes";
 import { IconArrowUpRight, IconChevronRight, IconSplit } from "../icons";
 import { Message } from "../message/Message";
+import { collectStableArtifacts } from "../message/fileArtifacts";
 import type { MessageBranchMode } from "./MessageBranchDialog";
 import { BranchContext } from "./branch";
 import { TurnProcess } from "./TurnProcess";
@@ -27,7 +28,7 @@ import { useNodeMetrics } from "../composer/useNodeMetrics";
 import { useI18n } from "../i18n/I18nProvider";
 
 type Role = "user" | "assistant" | "error" | "tool" | "skill" | "checkpoint";
-type Msg = { id: number; role: Role; text: string; thinking?: string; contentParts?: LiveTurnContentPart[]; images?: ComposerImage[]; fileMentions?: FileMentionRef[]; selectionNotes?: SelectionContextNote[]; artifacts?: FileArtifactRef[]; seq?: number; usage?: NodeMsg["usage"]; meta?: unknown; checkpoint?: NodeMsg["checkpoint"]; toolCall?: ToolCallView; skillEvent?: NodeMsg["skillEvent"] };
+type Msg = { id: number; role: Role; text: string; thinking?: string; contentParts?: LiveTurnContentPart[]; images?: ComposerImage[]; fileMentions?: FileMentionRef[]; selectionNotes?: SelectionContextNote[]; artifacts?: FileArtifactRef[]; seq?: number; usage?: NodeMsg["usage"]; meta?: unknown; checkpoint?: NodeMsg["checkpoint"]; researchChoice?: NodeMsg["researchChoice"]; toolCall?: ToolCallView; skillEvent?: NodeMsg["skillEvent"] };
 type SelectionToolbar = { text: string; x: number; y: number; place: "top" | "bottom"; arrowX: number };
 type RectLike = Pick<DOMRect, "left" | "top" | "bottom" | "width" | "height">;
 
@@ -107,7 +108,7 @@ export const ChatThreadNode = memo(function ChatThreadNode(props: any) {
   const clearingRef = useRef(false);
 
   const toMsgs = useCallback((items: NodeMsg[] = []) => (
-    items.map((m) => ({ id: idRef.current++, role: m.role as Role, text: m.text, thinking: m.thinking, images: m.images, fileMentions: m.fileMentions, selectionNotes: m.selectionNotes, artifacts: m.artifacts, seq: m.seq, usage: m.usage, meta: m.meta, checkpoint: m.checkpoint, toolCall: m.toolCall, skillEvent: m.skillEvent }))
+    items.map((m) => ({ ...m, id: idRef.current++ }))
   ), []);
 
   const [msgs, setMsgs] = useState<Msg[]>(() => toMsgs(data.messages ?? []));
@@ -613,6 +614,18 @@ export const ChatThreadNode = memo(function ChatThreadNode(props: any) {
     }
   }, [autoScroll, isResizing]);
 
+  const nodeArtifactsRef = useRef<FileArtifactRef[]>([]);
+  const nodeArtifacts = useMemo(() => {
+    nodeArtifactsRef.current = collectStableArtifacts(msgs, nodeArtifactsRef.current);
+    return nodeArtifactsRef.current;
+  }, [msgs]);
+
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
+  const handleOpenUiSubmit = useCallback(async (text: string) => {
+    await submitRef.current(text);
+  }, []);
+
   const renderMessage = (message: Msg, process = false) => (
     <Message
       role={message.role}
@@ -622,7 +635,12 @@ export const ChatThreadNode = memo(function ChatThreadNode(props: any) {
       images={message.images}
       fileMentions={message.fileMentions}
       artifacts={message.artifacts}
+      availableArtifacts={nodeArtifacts}
       selectionNotes={message.selectionNotes}
+      researchChoice={message.researchChoice}
+      choiceNodeId={!isBusy ? id : undefined}
+      onOpenChild={data.onOpenChild}
+      onFollowUpSubmit={!isBusy ? handleOpenUiSubmit : undefined}
       showActions={!process}
       density="compact"
       streaming={!process && message.role === "assistant" && streaming && message.id === msgs[msgs.length - 1]?.id}

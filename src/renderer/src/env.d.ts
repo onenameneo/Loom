@@ -3,7 +3,12 @@ import type { AgentMetricTotals, LlmUsage } from "../../../common/telemetry";
 import type { ComposerBudgetPreviewInput } from "../../../common/composerBudget";
 import type { SelectionContextNote } from "../../../common/selectionContext";
 import type { FileListResult, FilePreviewResult, FileSearchRequest, FileSearchResult, FileWorkspaceRequest } from "../../../common/filePreview";
-import type { FileArtifactActionRequest, FileArtifactActionResult, FileArtifactRef } from "../../../common/fileArtifacts";
+import type {
+  FileArtifactActionRequest,
+  FileArtifactActionResult,
+  FileArtifactRef,
+  FileArtifactTableDataResult,
+} from "../../../common/fileArtifacts";
 import type { McpConfigInput, McpSafeServerDto, McpSettingsSnapshot, McpSaveRequest, McpScopeContext } from "../../../common/mcp";
 import type { LiveTurnContentPart, LiveTurnEvent, LiveTurnPatch, LiveTurnSnapshot } from "../../../common/liveTurns";
 import type {
@@ -43,6 +48,7 @@ export interface ToolCallDto {
 }
 
 export interface NodeMsg {
+  researchChoice?: import("../../common/researchChoices").ResearchChoiceCardData;
   role: "user" | "assistant" | "tool" | "skill" | "checkpoint";
   text: string;
   thinking?: string;
@@ -307,6 +313,7 @@ export interface BranchSource {
 export interface NodeBranchPoint {
   sourceNodeId: string;
   sourceMessageSeq: number;
+  choice?: { sourceId: string; optionId: string };
 }
 
 export interface SettingsPayload {
@@ -472,6 +479,8 @@ declare global {
           source?: BranchSource;
           node?: CanvasNodeDto;
         }>;
+        selectResearchChoice: (nodeId: string, sourceId: string, optionId: string) => Promise<{ ok: boolean; reason?: string }>;
+        createResearchBranch: (nodeId: string, sourceId: string, optionId: string) => Promise<{ ok: boolean; reason?: string; nodeId?: string; node?: CanvasNodeDto }>;
         send: (nodeId: string, text: string, images?: { data: string; mimeType: string }[], skillIds?: string[], mentions?: FileMentionRef[], selectionNotes?: SelectionContextNote[]) => Promise<{ ok: boolean; recovered?: "overflow"; reason?: string; errors?: Array<{ root: string; path: string; code: string; message: string }> }>;
         fileCandidates: (nodeId: string, query?: string) => Promise<{ ok: boolean; candidates?: FileCandidate[]; reason?: string }>;
         abort: (nodeId: string) => Promise<{ ok: boolean }>;
@@ -638,6 +647,7 @@ declare global {
       };
       artifacts: {
         action: (request: FileArtifactActionRequest) => Promise<FileArtifactActionResult>;
+        readTableData: (id: string) => Promise<FileArtifactTableDataResult>;
       };
       sessions: {
         list: (projectId: string) => Promise<SessionMeta[]>;

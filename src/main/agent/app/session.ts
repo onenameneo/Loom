@@ -2,6 +2,9 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ImageContent, Message, TextContent } from "@earendil-works/pi-ai";
+import type { ResearchChoiceCardData } from "../../../common/researchChoices";
+import { offerBranchesTool, offerChoicesTool } from "../tools/offerChoices";
+import { lastOfferIndex, projectResearchChoices } from "./researchChoices";
 import { Type } from "typebox";
 import type { DelegationMetadata, NodeBranchPoint, NodeLayout, NodeRecord, PersistedMessage } from "../../store/store";
 import type { StoredModelSelection } from "../../modelConfig/modelRef";
@@ -109,7 +112,7 @@ import type {
   AgentTelemetryPort,
   TurnLifecycleEvent,
 } from "../ports";
-import { defaultSystemPrompt, type SystemPromptLocale } from "../../../common/systemPrompt";
+import { defaultSystemPrompt, openUiResearchSystemPrompt, type SystemPromptLocale } from "../../../common/systemPrompt";
 import { agentMessage } from "../../../common/agentMessages";
 
 // ---------------------------------------------------------------------------
@@ -197,6 +200,7 @@ export interface CanvasRuntimeDeps {
 }
 
 interface CanvasMessageDto {
+  researchChoice?: ResearchChoiceCardData;
   role: "user" | "assistant" | "tool" | "skill" | "checkpoint";
   text: string;
   thinking?: string;
@@ -273,6 +277,8 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
   const { store, events: eventSink, ids, clock, getApiKey } = deps;
   const getDefaultSystemPrompt = () => defaultSystemPrompt(deps.getLocale?.());
   const getAgentMessage = (key: Parameters<typeof agentMessage>[0]) => agentMessage(key, deps.getLocale?.());
+  let openedSessionId: string | undefined;
+  const eligibleChoices = new Map<string, string>();
   const liveTurnPublisher = createLiveTurnPublisher();
   const runtime = createNodeRuntimeStore({
     publishLive: (event) => liveTurnPublisher.publish(event),
@@ -439,6 +445,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     if (!meta || typeof meta !== "object") return meta;
     const copy = { ...(meta as Record<string, unknown>) };
     delete copy.fileArtifacts;
+    delete copy.researchChoiceSourceId;
     return Object.keys(copy).length > 0 ? copy : undefined;
   }
 
@@ -645,7 +652,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     if (!contextBudget) {
       const projectedTokens = (messages: Message[]) => estTokens(messages.reduce((sum, msg) => sum + textOf(msg as AgentMessage).length, 0));
       const skillIndex = compileAvailableSkillsIndex(catalogFor(nodeId).skills);
-      const systemPrompt = [node.systemPrompt || getDefaultSystemPrompt(), skillIndex].filter(Boolean).join("\n\n");
+      const systemPrompt = [node.systemPrompt || getDefaultSystemPrompt(), openUiResearchSystemPrompt(), skillIndex].filter(Boolean).join("\n\n");
       const systemTokens = estTokens(systemPrompt.length);
       const toolTokens = estTokens(JSON.stringify(toolsFor(nodeId).map((tool) => ({
         name: tool.name,
@@ -762,7 +769,15 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     if (isDelegatedNode(node)) return delegatedSystemPromptFor(node);
     const skillIndex = compileAvailableSkillsIndex(catalogFor(node.id).skills);
     const memoryPrompt = deps.memory?.memoryPrompt?.(node.projectId);
-    return [node.systemPrompt || getDefaultSystemPrompt(), permissionInstructionsFor(store.getSettings().permissions), TODO_PLAN_SYSTEM_PROMPT, FILE_TOOL_PATH_GUIDANCE, memoryPrompt, skillIndex].filter(Boolean).join("\n\n");
+    return [
+      node.systemPrompt || getDefaultSystemPrompt(),
+      permissionInstructionsFor(store.getSettings().permissions),
+      TODO_PLAN_SYSTEM_PROMPT,
+      FILE_TOOL_PATH_GUIDANCE,
+      openUiResearchSystemPrompt(),
+      memoryPrompt,
+      skillIndex,
+    ].filter(Boolean).join("\n\n");
   }
 
   async function refreshMemoryPrompt(node: CanvasNode, handle: EngineHandle, text: string, supplementalContext?: string): Promise<string> {
@@ -866,7 +881,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
       try { return await updateTodoPlan(nodeId, args.todos, ctx); }
       finally { todoWriteInFlight = false; }
     });
-    return [...tools.list(), createTaskTool(node), ...deps.mcp?.toolsForSync(nodeId) ?? [], todoTool, ...skillTools, ...createProjectFileTools(sourceRoots, {
+    return [...tools.list(), createTaskTool(node), offerChoicesTool, offerBranchesTool, ...(deps.mcp?.toolsForSync(nodeId) ?? []).filter(tool => tool.name !== offerChoicesTool.name && tool.name !== offerBranchesTool.name), todoTool, ...skillTools, ...createProjectFileTools(sourceRoots, {
       memory,
       getSandboxMode: () => store.getSettings().permissions.sandboxMode,
       getWritableRoots: () => store.getSettings().permissions.writableRoots,
@@ -1238,28 +1253,29 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     return delivered ? "delivered" : "undelivered";
   }
 
-  const dto = (n: CanvasNode) => ({
-    id: n.id,
-    sessionId: n.sessionId,
-    projectId: n.projectId,
-    parentId: n.parentId,
-    delegation: n.delegation,
-    delegationStatus: delegationStatusOf(n),
-    title: n.title,
-    seed: n.seed,
-    branchPoint: n.branchPoint,
-    hasFrozenContext: Boolean(n.frozenContext?.messages.length),
-    frozenContextMessageCount: n.frozenContext?.messages.length ?? 0,
-    frozenContextTokenEstimate: n.frozenContext?.messages.reduce(
-      (total, message) => total + estimateMessageTokensUnbounded(message as AgentMessage),
-      0,
-    ) ?? 0,
-    systemPrompt: n.systemPrompt,
-    model: n.model,
-    thinkingLevel: n.thinkingLevel,
-    color: n.color,
-    layout: n.layout,
-    messages: n.messages.flatMap<CanvasMessageDto>((m, seq) => {
+  function branchLinksFor(node: CanvasNode) {
+    // shortcut: one node-list read per rendered node with a branch card; batch if sessions grow large.
+    const links = new Map<string, Record<string, string>>();
+    for (const record of store.listNodes(node.sessionId)) {
+      if (record.parentId !== node.id) continue;
+      const choice = record.branchPoint?.choice;
+      if (!choice) continue;
+      const options = links.get(choice.sourceId) ?? {};
+      options[choice.optionId] = record.id;
+      links.set(choice.sourceId, options);
+    }
+    return links;
+  }
+
+  function renderMessages(n: CanvasNode) {
+    const cards = projectResearchChoices(n.messages, n.messageMeta, eligibleChoices.get(n.id));
+    if ([...cards.values()].some(card => card.kind === "branches")) {
+      const links = branchLinksFor(n);
+      for (const card of cards.values()) {
+        if (card.kind === "branches" && links.has(card.sourceId)) card.branches = links.get(card.sourceId);
+      }
+    }
+    return n.messages.flatMap<CanvasMessageDto>((m, seq) => {
       const role = roleOf(m);
       if (role === "loomSkillEvent") {
         return [];
@@ -1304,6 +1320,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
         ];
       }
       if (role === "toolResult") {
+        const researchChoice = cards.get(seq);
         const anyMsg = m as any;
         const text = textOf(m);
         const toolName = typeof anyMsg.toolName === "string" ? anyMsg.toolName : "tool";
@@ -1326,6 +1343,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
               updatedAt: 0,
             },
           },
+          ...(researchChoice ? [{ role: "assistant" as const, text: "", seq, researchChoice }] : []),
         ];
       }
       if (role !== "user" && role !== "assistant") return [];
@@ -1342,8 +1360,33 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
         usage,
         meta: publicMetaOf(n.messageMeta[seq]),
         artifacts: artifactsForAssistantMessage(n, seq),
+        ...(cards.has(seq) ? { researchChoice: cards.get(seq) } : {}),
       }];
-    }),
+    });
+  }
+
+  const dto = (n: CanvasNode) => ({
+    id: n.id,
+    sessionId: n.sessionId,
+    projectId: n.projectId,
+    parentId: n.parentId,
+    delegation: n.delegation,
+    delegationStatus: delegationStatusOf(n),
+    title: n.title,
+    seed: n.seed,
+    branchPoint: n.branchPoint,
+    hasFrozenContext: Boolean(n.frozenContext?.messages.length),
+    frozenContextMessageCount: n.frozenContext?.messages.length ?? 0,
+    frozenContextTokenEstimate: n.frozenContext?.messages.reduce(
+      (total, message) => total + estimateMessageTokensUnbounded(message as AgentMessage),
+      0,
+    ) ?? 0,
+    systemPrompt: n.systemPrompt,
+    model: n.model,
+    thinkingLevel: n.thinkingLevel,
+    color: n.color,
+    layout: n.layout,
+    messages: renderMessages(n),
     skills: effectiveSkillsFor(n.id).skills.map((skill) => ({
       id: skill.id,
       name: skill.name,
@@ -1374,6 +1417,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
   }
 
   function truncateTranscript(node: CanvasNode, seqFrom: number, handle?: EngineHandle) {
+    eligibleChoices.delete(node.id);
     invalidateDerivedContextFrom(node, seqFrom);
     store.deleteMessagesFrom(node.id, seqFrom);
     node.messages = node.messages.slice(0, seqFrom);
@@ -1419,8 +1463,12 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
       }
       if (artifactMessageIndex < 0 && turnArtifacts.length > 0) artifactMessageIndex = delta.length - 1;
 
+      const turn = runtime.get(node.id)?.activeTurn;
+      const successful = turn && !turn.abortController.signal.aborted && !delta.some(m => m.role === "assistant" && (m.stopReason === "aborted" || m.stopReason === "error"));
+      const offerIndex = successful && !isDelegatedNode(node) ? lastOfferIndex(delta) : -1;
       const persistedDelta = delta.map((message, index) => {
         const item = persisted(message, index === artifactMessageIndex && turnArtifacts.length > 0 ? { fileArtifacts: turnArtifacts } : undefined);
+        if (index === offerIndex) item.meta = { ...item.meta as object, researchChoiceSourceId: item.id };
         if (roleOf(message) !== "assistant" || !llmMetric) return item;
         return {
           ...item,
@@ -1436,6 +1484,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
         };
       });
       store.appendMessages(node.id, persistedDelta);
+      if (offerIndex >= 0 && node.sessionId === openedSessionId) eligibleChoices.set(node.id, persistedDelta[offerIndex].id);
       node.messages.push(...delta);
       node.messageMeta.push(...persistedDelta.map((message) => message.meta));
     }
@@ -1575,6 +1624,8 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
 
   // 打开产品 Session：返回已有节点，或没有则建一条起点。
   function open(sessionId: string) {
+    if (openedSessionId !== sessionId) eligibleChoices.clear();
+    openedSessionId = sessionId;
     let items = hydrateSession(sessionId);
     if (items.length === 0) {
       const root = toCanvasNode(store.createNode({ sessionId, title: DEFAULT_ROOT_TITLE, titleState: "default" }));
@@ -1693,9 +1744,65 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     return { ok: true, candidates: await findProjectFileCandidates(project.sourceRoots, arg.query ?? "") };
   }
 
-  async function send(arg: { nodeId: string; text: string; images?: { data: string; mimeType: string }[]; skillIds?: string[]; mentions?: FileMentionRef[]; selectionNotes?: SelectionContextNote[] }) {
-    const node = loadNode(arg.nodeId);
-    if (!node) {
+  function selectedOption(node: CanvasNode, sourceId: string, optionId: string) {
+    if (openedSessionId !== node.sessionId || eligibleChoices.get(node.id) !== sourceId) return;
+    const cards = projectResearchChoices(node.messages, node.messageMeta, sourceId);
+    for (const card of cards.values()) {
+      if (card.interactive && card.kind !== "branches") return card.options.find(option => option.id === optionId);
+    }
+  }
+
+  async function selectResearchChoice(nodeId: string, sourceId: string, optionId: string) {
+    const node = loadNode(nodeId);
+    const option = node && selectedOption(node, sourceId, optionId);
+    if (!option) return { ok: false, reason: "stale-choice" };
+    return send({ nodeId, text: option.text }, { sourceId, optionId });
+  }
+
+  function branchOption(node: CanvasNode, sourceId: string, optionId: string) {
+    if (openedSessionId !== node.sessionId || eligibleChoices.get(node.id) !== sourceId) return;
+    const cards = projectResearchChoices(node.messages, node.messageMeta, sourceId);
+    for (const [seq, card] of cards) {
+      if (!card.interactive || card.kind !== "branches") continue;
+      const option = card.options.find(option => option.id === optionId);
+      if (option) return { option, seq };
+    }
+  }
+
+  function createResearchBranch(nodeId: string, sourceId: string, optionId: string) {
+    const node = loadNode(nodeId);
+    const found = node && branchOption(node, sourceId, optionId);
+    if (!node || !found) return { ok: false as const, reason: "stale-branch" };
+    const existing = store.listNodes(node.sessionId).find(record => {
+      const choice = record.branchPoint?.choice;
+      return record.parentId === node.id && choice?.sourceId === sourceId && choice.optionId === optionId;
+    });
+    if (existing) {
+      const child = toCanvasNode(existing);
+      ensureRecord(child.id, child);
+      return { ok: true as const, nodeId: child.id, node: dto(child) };
+    }
+    const frozenMessages = buildContextPlanThroughSeq(node, node.messages, found.seq, clock.now()) as Message[];
+    const title = branchTitleFromCandidates({ currentPrompt: found.option.text, fallback: UNTITLED_SESSION_TITLE });
+    const record = store.createNode({
+      sessionId: node.sessionId,
+      parentId: node.id,
+      title,
+      titleState: "default",
+      seed: { text: found.option.text, from: node.title || DEFAULT_ROOT_TITLE, parent: node.id },
+      frozenContext: { version: 1, messages: frozenMessages },
+      branchPoint: { sourceNodeId: node.id, sourceMessageSeq: found.seq, choice: { sourceId, optionId } },
+    });
+    store.updateNode(record.id, { systemPrompt: node.systemPrompt, model: node.model, thinkingLevel: node.thinkingLevel });
+    const child = toCanvasNode(store.getNode(record.id) ?? record);
+    ensureRecord(child.id, child);
+    events.emit(node.id, "node_updated", { id: node.id, sessionId: node.sessionId });
+    return { ok: true as const, nodeId: child.id, node: dto(child) };
+  }
+
+  async function send(arg: { nodeId: string; text: string; images?: { data: string; mimeType: string }[]; skillIds?: string[]; mentions?: FileMentionRef[]; selectionNotes?: SelectionContextNote[] }, choice?: { sourceId: string; optionId: string }) {
+    const initialNode = loadNode(arg.nodeId);
+    if (!initialNode) {
       events.emit(arg.nodeId, "error", getAgentMessage("nodeNotFound"));
       return { ok: false };
     }
@@ -1704,10 +1811,10 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
       events.emit(arg.nodeId, "error", selectionContext.message);
       return { ok: false as const, reason: "selection-context-error" as const };
     }
-    const memoryCommand = isDelegatedNode(node) ? undefined : await deps.memory?.handleCommand(arg.text, {
-      sessionId: node.sessionId,
-      nodeId: node.id,
-      projectId: node.projectId,
+    const memoryCommand = choice || isDelegatedNode(initialNode) ? undefined : await deps.memory?.handleCommand(arg.text, {
+      sessionId: initialNode.sessionId,
+      nodeId: initialNode.id,
+      projectId: initialNode.projectId,
     });
     if (memoryCommand?.handled) {
       events.emit(arg.nodeId, "memory", { state: memoryCommand.ok ? "completed" : "failed", message: memoryCommand.message });
@@ -1717,7 +1824,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
       events.emit(arg.nodeId, "error", getAgentMessage("apiKeyMissing"));
       return { ok: false };
     }
-    const project = store.listProjects().find((candidate) => candidate.id === node.projectId);
+    const project = store.listProjects().find((candidate) => candidate.id === initialNode.projectId);
     const mentionResolution = arg.mentions?.length
       ? await resolveProjectFileMentions(project?.sourceRoots ?? [], arg.mentions)
       : { files: [], errors: [], metadata: { requested: 0, resolved: 0, rejected: 0, totalBytes: 0 } };
@@ -1735,7 +1842,10 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
       : "";
     await prepareMcpTools(arg.nodeId);
     let activeTurn: { turnId: string; signal: AbortSignal } | undefined;
-    let promptFromSeq = node.messages.length;
+    // A view refresh may have rehydrated the idle node during preflight.
+    const node = loadNode(arg.nodeId);
+    if (!node || (choice && !selectedOption(node, choice.sourceId, choice.optionId))) return { ok: false, reason: "stale-choice" };
+    let promptFromSeq: number | undefined;
     const shouldNameSession = !isDelegatedNode(node) && arg.text.trim().length > 0 && node.messages.length === 0;
     const query = await queries.run({
       nodeId: arg.nodeId,
@@ -1769,7 +1879,9 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
         // Re-measure after preflight compaction and turn-local composition, so a prompt
         // that no longer fits is surfaced with the same diagnostics as the preflight.
         await checkRequestCapacity(node, effectivePrompt, userMessage);
+        if (activeTurn?.signal.aborted || (choice && !selectedOption(node, choice.sourceId, choice.optionId))) throw new Error("Selection or turn expired before submission");
         const persistedUser = persisted(userMessage, {
+          ...(choice ? { researchChoice: choice } : {}),
           ...(mentionResolution.files.length > 0
             ? { fileMentions: mentionResolution.files.map(({ root, path }) => ({ root, path })) }
             : {}),
@@ -1778,8 +1890,10 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
             : {}),
         });
         store.appendMessages(arg.nodeId, [persistedUser]);
+        eligibleChoices.delete(node.id);
         node.messages.push(userMessage);
         node.messageMeta.push(persistedUser.meta);
+        if (choice) events.emit(node.id, "node_updated", { id: node.id, sessionId: node.sessionId });
         promptFromSeq = node.messages.length;
         return { kind: "prompt", message: userMessage, from: effectiveMessages(node).length };
       },
@@ -1787,11 +1901,16 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
         appendDelta(node, handle, from);
       },
     });
-    runtime.transition(arg.nodeId, (r) => ({ pendingSkillIds: [] }));
     const { result } = query;
+    if (!result.ok && result.reason === "node_busy") return { ok: false, reason: result.reason };
+    runtime.transition(arg.nodeId, () => ({ pendingSkillIds: [] }));
     clearLiveTurn(arg.nodeId);
     if (!result.ok) {
-      if (result.reason === "failed" && isContextOverflow(query.error)) return retrySendAfterOverflow(node, promptFromSeq);
+      if (choice && promptFromSeq !== undefined) {
+        // A failed or aborted model turn can still have committed the selection.
+        events.emit(node.id, "node_updated", { id: node.id, sessionId: node.sessionId });
+      }
+      if (promptFromSeq !== undefined && result.reason === "failed" && isContextOverflow(query.error)) return retrySendAfterOverflow(node, promptFromSeq);
       if (result.reason === "failed") events.emit(arg.nodeId, "error", String((query.error as any)?.message ?? query.error));
       return { ok: false, reason: result.reason };
     }
@@ -1886,7 +2005,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
       finalize: (handle, from) => appendDelta(node, handle, from, activeTurn?.turnId),
     });
     const { result } = query;
-    clearLiveTurn(nodeId);
+    if (result.ok || result.reason !== "node_busy") clearLiveTurn(nodeId);
     if (!result.ok) {
       if (result.reason === "failed") events.emit(nodeId, "error", String((query.error as any)?.message ?? query.error));
       return { ok: false, reason: result.reason };
@@ -1927,7 +2046,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
       finalize: (handle, from) => appendDelta(node, handle, from, activeTurn?.turnId),
     });
     const { result } = query;
-    clearLiveTurn(arg.nodeId);
+    if (result.ok || result.reason !== "node_busy") clearLiveTurn(arg.nodeId);
     if (!result.ok) {
       if (result.reason === "failed") events.emit(arg.nodeId, "error", String((query.error as any)?.message ?? query.error));
       return { ok: false, reason: result.reason };
@@ -2176,6 +2295,8 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     create,
     branchFromMessage,
     send,
+    selectResearchChoice,
+    createResearchBranch,
     fileCandidates,
     abort,
     regenerate,

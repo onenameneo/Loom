@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Message } from "./Message";
@@ -466,4 +466,117 @@ it.each(["text", "image"] as const)("prefers Files for project %s artifacts from
   } finally {
     window.removeEventListener("loom:preview-file", onPreview);
   }
+});
+
+describe("Message OpenUI blocks", () => {
+  it("renders assistant openui fences alongside Markdown prose and regular code blocks", async () => {
+    const text = [
+      "Intro paragraph for branching.",
+      "",
+      "```ts",
+      "const x = 1;",
+      "```",
+      "",
+      "```openui",
+      'root = Stack([card])',
+      'card = SummaryCard("Key Finding", "Pathway enriched", "p < 0.01", "ok")',
+      "```",
+      "",
+      "Outro paragraph.",
+    ].join("\n");
+
+    const { container } = render(<Message role="assistant" text={text} />);
+
+    expect(screen.getByText("Intro paragraph for branching.")).toBeTruthy();
+    expect(screen.getByText("Outro paragraph.")).toBeTruthy();
+    expect(container.querySelector(".codeblock__lang")?.textContent).toBe("ts");
+    expect(await screen.findByText("Key Finding")).toBeTruthy();
+    expect(screen.getByText("Pathway enriched")).toBeTruthy();
+    expect(container.querySelector(".oui-block--comfortable.nodrag")).toBeTruthy();
+  });
+
+  it("does not parse openui fences inside user messages", () => {
+    const text = "```openui\nroot = Stack([s])\ns = SummaryCard(\"Should not render\", \"Body\")\n```";
+    const { container } = render(<Message role="user" text={text} />);
+
+    expect(container.querySelector(".oui-block")).toBeNull();
+    expect(container.querySelector(".m__plain")?.textContent).toContain("```openui");
+  });
+
+  it("streams unclosed openui blocks incrementally and degrades invalid blocks on completion", async () => {
+    const partial = 'Stable intro.\n\n```openui\nroot = Stack([s])\ns = SummaryCard("Live", "Part 1")';
+    const view = render(<Message role="assistant" text={partial} streaming={true} density="compact" />);
+
+    expect(screen.getByText("Stable intro.")).toBeTruthy();
+    expect(await screen.findByText("Live")).toBeTruthy();
+    expect(view.container.querySelector(".oui-block--compact.nodrag")).toBeTruthy();
+    expect(view.container.querySelector(".oui-block__fallback-notice")).toBeNull();
+
+    view.rerender(
+      <Message
+        role="assistant"
+        text={'Stable intro.\n\n```openui\nroot = UnknownWidget("nope")\n```'}
+        streaming={false}
+        density="compact"
+      />,
+    );
+    expect(await screen.findByRole("status")).toBeTruthy();
+    expect(view.container.querySelector(".oui-block__fallback-notice")).toBeTruthy();
+    expect(view.container.querySelector(".codeblock")).toBeTruthy();
+  });
+
+  it("does not re-render completed openui blocks while trailing text streams", async () => {
+    const completedChart = [
+      "```openui",
+      'root = Stack([c])',
+      'c = SummaryCard("Completed Chart", "Stable content")',
+      "```",
+    ].join("\n");
+    const view = render(<Message role="assistant" text={`${completedChart}\n\nParagraph 1`} streaming={true} />);
+    const initialNode = await screen.findByText("Completed Chart");
+
+    view.rerender(<Message role="assistant" text={`${completedChart}\n\nParagraph 1 growing...`} streaming={true} />);
+    expect(screen.getByText("Paragraph 1 growing...")).toBeTruthy();
+    expect(screen.getByText("Completed Chart")).toBe(initialNode);
+  });
+
+  it("opens cross-message project dataRef artifacts via built-in preview", async () => {
+    const projectArtifact = {
+      id: "artifact_prev1234",
+      name: "deg.tsv",
+      displayPath: "/workspace/results/deg.tsv",
+      kind: "text" as const,
+      operation: "created" as const,
+      status: "available" as const,
+      project: { projectId: "p1", root: "project:0", path: "results/deg.tsv" },
+    };
+    const action = vi.fn(async () => ({
+      ok: true,
+      preview: projectArtifact.project,
+    }));
+    const readTableData = vi.fn(async () => ({
+      ok: false,
+      error: "too-large" as const,
+      message: "too large",
+    }));
+    const previousApi = (window as any).api;
+    (window as any).api = { artifacts: { action, readTableData } };
+    const onPreview = vi.fn();
+    window.addEventListener("loom:preview-file", onPreview);
+    try {
+      const text = [
+        "```openui",
+        'root = Stack([Chart("scatter", "Volcano", null, "x", "y", null, "results/deg.tsv")])',
+        "```",
+      ].join("\n");
+      render(<Message role="assistant" text={text} availableArtifacts={[projectArtifact]} />);
+      const openBtn = await screen.findByRole("button", { name: /打开原文件|Open source file/ });
+      fireEvent.click(openBtn);
+      await waitFor(() => expect(action).toHaveBeenCalledWith({ id: "artifact_prev1234", action: "preview" }));
+      expect(onPreview).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("loom:preview-file", onPreview);
+      (window as any).api = previousApi;
+    }
+  });
 });

@@ -11,7 +11,7 @@
 | Token 值 | `src/renderer/src/tokens.css` | 两层 token：primitive → semantic | 只放值；组件不直接引用 primitive |
 | Tailwind bridge | `src/renderer/src/tailwind.css` | `@theme inline` 把语义 token 映射成 `loom-*` 工具类 | 不出现字面色值 |
 | 共享组件契约 | `src/renderer/src/ui/styles.ts` | Button/Field/Dialog/Select 等 class 组合 | 只引用语义 token |
-| 功能 CSS | `shell.css`、`canvas.css`、`message.css`、`pastedText.css`、`files.css` | 平台 chrome、React Flow、富文本、复杂/动态几何 | 新类必须带功能前缀 |
+| 功能 CSS | `shell.css`、`canvas.css`、`message.css`、`openui.css`、`pastedText.css`、`files.css` | 平台 chrome、React Flow、富文本、OpenUI 视图、复杂/动态几何 | 新类必须带功能前缀 |
 | 组件内 class | TSX `className` | 静态布局、间距、排版、一次性状态 | 用 `loom-*` 工具类，不写任意色值 |
 
 判断规则：
@@ -64,6 +64,7 @@
 | `composer-` / `pasted-` | 输入区 / 粘贴卡片 |
 | `turn-` / `tool-` / `approval-` | 回合、工具时间线、审批 |
 | `workbench-` / `files-` | 右侧工作台 / 文件页 |
+| `oui-` | OpenUI 研究可视化块 |
 | `loom-` | 新的共享画布级组件 |
 
 规则：
@@ -127,6 +128,21 @@ Radix 封装按风险分级：
 ```
 
 有动效时，用内部容器的 `data-state` 控制收起和过渡。Radix 会在测量内容时暂时禁用外层过渡。见 [TurnProcess.tsx](src/renderer/src/canvas/TurnProcess.tsx)。
+
+### OpenUI surface
+
+OpenUI（`@openuidev/lang-core` + `@openuidev/react-lang`，禁用自动挂载 `@openuidev/devtools` 与默认遥测）是**宿主受限的展示层**，不是会话格式，也不是通用 UI 生成器。
+
+- **双库严格隔离**：
+  - `choiceLibrary`（`src/renderer/src/openui/choiceLibrary.tsx` + `src/renderer/src/message/ResearchChoiceSurface.tsx`）：仅注册 `ChoiceSurface` / `ChoiceOption` 与内部 `select` 动作，由宿主业务数据确定性拼装 OpenUI Lang，**绝不暴露进模型 system prompt**。
+  - `visualLibrary`（`src/renderer/src/openui/visualLibrary.tsx` + `src/common/openui/spec.ts`）：在助手消息中通过 ```` ```openui ```` 围栏代码块按需嵌入，不接管整条消息。组件覆盖：
+    - 布局与结构：`Stack`、`Section`、`Grid`（1–4 列通用响应式网格）、`Tabs` / `TabItem`（Radix `Tabs`）、`Accordion` / `AccordionItem`（复用 `Disclosure`）、`Callout`、`Separator`。
+    - 研究数据与图表：`MetricGrid`、`MetricCard`、`SummaryCard`、`DataTable`、`Chart`（柱状、折线、面积 `area`、饼/环 `pie`、雷达 `radar`、散点/火山图、热图、箱线图）。
+    - 交互与受控表单：`Form`、`FormControl`、`Input`、`TextArea`、`Select`（`LoomSelect`）、`Checkbox`（`LoomCheckbox`）、`Switch`（Radix `Switch`）、`Slider`（Radix `Slider`）、`Button`。支持 `$var` 双向响应式状态绑定，动作槽位严格限制为 `@ToAssistant`（经宿主 `onFollowUpSubmit` 安全发送后续消息，流式或忙碌期间禁用；不注册 `Query`、`Mutation`、`@OpenUrl` 或任意自定义动作）。
+- **消息渲染与划词分叉**：仅助手消息拦截 `lang === "openui"` 围栏交由 `<OpenUiBlock>` 渲染；普通代码块保持 `CodeBlock`，用户消息保持纯文本；普通 Markdown 正文保留鼠标划词与「岔出新节点」。流式阶段通过 `<Renderer isStreaming={streaming} />` + 稳态帧缓存渐进渲染，结束后仍无效或抛错则降级为原始代码块并给出状态提示，同时支持在视图与源码之间切换。
+- **`dataRef` 安全边界**：`Chart` 支持内联小数据（≤ 500 行）与 `dataRef`（引用当前节点会话已生成的 `FileArtifactRef`）。renderer 只通过当前消息或当前节点的 `availableArtifacts` 解析出不透明 `artifact.id` 并请求 `window.api.artifacts.readTableData(id)`；主进程复核产物有效性、白名单后缀（`.json` / `.csv` / `.tsv`）及体积（≤ 5 MiB）、行数（≤ 50,000）、列数（≤ 64）上限，拒绝任意原始路径。
+- **ECharts token 读取与画布交互**：`EChartView` 按需引入 `echarts/core`（`CanvasRenderer` 及柱/折线/饼/雷达/散点/热图/箱线图模块），通过 `getComputedStyle(document.documentElement)` 读取 `tokens.css` 语义变量并监听 `data-theme` 切换更新配置，不写死亮/暗色值；`setOption` 前对配置与关键主题字段做结构签名去重以减少流式或重渲染抖动；卸载时严格调用 `dispose()`。所有 `oui-*` 交互容器、表单控件、选项卡、表头排序、源码切换与图表节点均带 `nodrag`，并在画布 `compact` 模式下默认禁用滚轮缩放劫持，避免与画布或消息列表滚动冲突。
+- **研究选择卡边界与无障碍**：复用 `message.css` 的 `.m__choice-*` 规则，列表行使用全宽左对齐原生 `<button type="button">` 并保留 `aria-pressed` / `:focus-visible` 强调色环；方向卡与分支卡动作名在点击前写明，点击仍经 `window.api` 交给主进程复核来源、节点、选项与消费状态；模型文本按纯文本渲染，产品文案走 `t()`；异常或未知版本退回保存的问题和选项文本，不影响其他消息与输入框。
 
 ## 5. 文案与 i18n
 

@@ -1,3 +1,4 @@
+import "./openui/runtimeGuard";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
@@ -8,6 +9,7 @@ import "./tokens.css";
 import "./tailwind.css";
 import "./shell.css";
 import "./message/message.css";
+import "./openui/openui.css";
 import "./canvas/canvas.css";
 import "./workbench/monacoEnvironment";
 import "./workbench/files/files.css";

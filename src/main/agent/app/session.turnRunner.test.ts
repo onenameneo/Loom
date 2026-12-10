@@ -206,6 +206,183 @@ function longHistory(turns: number, charsPerMessage: number): AgentMessage[] {
   ]).flat();
 }
 
+describe("research choice session lifecycle", () => {
+  function harness(store = new MemoryStore()) {
+    const engineMessages: AgentMessage[] = [];
+    let nextId = 0;
+    const apiKey = vi.fn(() => "key");
+    const handleCommand = vi.fn(async () => ({ handled: false, ok: true }));
+    const afterPrompt = vi.fn(async () => {});
+    const log = events();
+    const session = createAgentSession({
+      store, events: log.sink, ids: { message: () => `source-${++nextId}` }, clock: { now: () => 1 }, getApiKey: apiKey,
+      memory: { handleCommand, retrieve: async () => ({ issues: [] }), afterTurn: async () => {} },
+      createEngine: hooks => createEngine(createHandle(engineMessages, async message => {
+        engineMessages.push(message);
+        if (message.role === "user" && message.content === "offer") {
+          const tool = hooks.getTools("n1").find(tool => tool.name === "offer_choices")!;
+          for (const question of ["First?", "Last?"]) {
+            const result = await tool.execute({ toolCallId: question, args: { question, options: ["/memory clear", "Explain the evidence"] } });
+            engineMessages.push({ ...result, role: "toolResult", toolCallId: question, toolName: tool.name, timestamp: 1, isError: false } as AgentMessage);
+          }
+        } else if (message.role === "user" && message.content === "branch") {
+          const tool = hooks.getTools("n1").find(tool => tool.name === "offer_branches")!;
+          const result = await tool.execute({ toolCallId: "branch", args: { question: "Where next?", options: ["Branch A", "Branch B"] } });
+          engineMessages.push({ ...result, role: "toolResult", toolCallId: "branch", toolName: tool.name, timestamp: 1, isError: false } as AgentMessage);
+        } else engineMessages.push(assistant("done"));
+        await afterPrompt();
+      })),
+    });
+    session.open("sess");
+    const cards = () => session.list("sess")[0].messages.flatMap(m => m.researchChoice ? [m.researchChoice] : []);
+    const offer = async () => {
+      expect(await session.send({ nodeId: "n1", text: "offer" })).toEqual({ ok: true });
+      expect(cards()).toHaveLength(1);
+      return cards()[0];
+    };
+    return { store, session, cards, offer, apiKey, handleCommand, afterPrompt, log };
+  }
+
+  it("projects the last proposal without closing prose and commits one ordinary prompt across competing views and retries", async () => {
+    const { session, store, cards, offer, handleCommand, afterPrompt, log } = harness();
+    const card = await offer();
+    expect(card).toMatchObject({ question: "Last?", interactive: true, sourceId: store.listMessages("n1").at(-1)!.id });
+    expect(session.createResearchBranch("n1", card.sourceId, card.options[0].id).ok).toBe(false);
+    expect(session.open("sess")[0].messages.at(-1)).toMatchObject({ role: "assistant", text: "", researchChoice: card });
+    const gate = deferred();
+    afterPrompt.mockImplementationOnce(() => gate.promise);
+    const select = () => session.selectResearchChoice("n1", card.sourceId, card.options[0].id);
+    log.items.length = 0;
+    const runs = Promise.all([select(), select()]);
+    await vi.waitFor(() => expect(cards()[0].selectedId).toBe(card.options[0].id));
+    expect(log.items).toContainEqual(expect.objectContaining({ nodeId: "n1", type: "node_updated" }));
+    gate.resolve();
+    expect((await runs).map(r => r.ok).sort()).toEqual([false, true]);
+    expect((await select()).ok).toBe(false);
+    expect(store.listMessages("n1").filter(m => m.role === "user")).toHaveLength(2);
+    expect(store.listMessages("n1").find(m => (m.meta as any)?.researchChoice)).toMatchObject({
+      content: { role: "user", content: "/memory clear" }, meta: { researchChoice: { sourceId: card.sourceId, optionId: card.options[0].id } },
+    });
+    expect(handleCommand).toHaveBeenCalledTimes(1);
+    expect(log.items.filter(e => e.type === "turn" && (e.payload as any).state === "running")).toHaveLength(1);
+    expect(harness(store).cards()).toEqual(cards());
+  });
+
+  it("creates one child per branch option, reopens with links, and expires after a manual follow-up", async () => {
+    const { session, store, cards } = harness();
+    expect(await session.send({ nodeId: "n1", text: "branch" })).toEqual({ ok: true });
+    const card = cards()[0];
+    expect(card).toMatchObject({ kind: "branches", interactive: true, question: "Where next?" });
+    const usersBefore = store.listMessages("n1").filter(message => message.role === "user").length;
+    expect((await session.selectResearchChoice("n1", card.sourceId, card.options[1].id)).ok).toBe(false);
+    expect(store.listMessages("n1").filter(message => message.role === "user")).toHaveLength(usersBefore);
+    const children = () => store.listNodes("sess").filter(node => node.parentId === "n1");
+    const [first, second] = await Promise.all([
+      session.createResearchBranch("n1", card.sourceId, card.options[0].id),
+      session.createResearchBranch("n1", card.sourceId, card.options[0].id),
+    ]);
+    expect(first.ok && second.ok).toBe(true);
+    expect(first.nodeId).toBe(second.nodeId);
+    expect(children()).toHaveLength(1);
+    expect(children()[0].branchPoint?.choice).toEqual({ sourceId: card.sourceId, optionId: card.options[0].id });
+    expect(children()[0].seed).toMatchObject({ text: "Branch A", parent: "n1" });
+
+    const replay = harness(store).cards()[0];
+    expect(replay).toMatchObject({ kind: "branches", interactive: false, branches: { [card.options[0].id]: first.nodeId } });
+    expect((await session.createResearchBranch("n1", card.sourceId, card.options[0].id)).nodeId).toBe(first.nodeId);
+    expect((await session.createResearchBranch("n1", card.sourceId, card.options[1].id)).ok).toBe(true);
+    expect(children()).toHaveLength(2);
+    expect((await session.createResearchBranch("n1", card.sourceId, "missing")).ok).toBe(false);
+
+    await session.send({ nodeId: "n1", text: "manual" });
+    expect((await session.createResearchBranch("n1", card.sourceId, card.options[0].id)).ok).toBe(false);
+  });
+
+  it("keeps the choice available after rejection and selected after inference failure", async () => {
+    const { session, cards, offer, apiKey, afterPrompt, log } = harness();
+    const card = await offer();
+    const select = (id: string) => session.selectResearchChoice("n1", card.sourceId, id);
+    expect((await select("unknown")).ok).toBe(false);
+    apiKey.mockReturnValueOnce("");
+    expect((await select(card.options[0].id)).ok).toBe(false);
+    expect(cards()).toEqual([card]);
+    afterPrompt.mockRejectedValueOnce(new Error("model unavailable"));
+    expect((await select(card.options[1].id)).ok).toBe(false);
+    expect(cards()[0]).toMatchObject({ interactive: false, selectedId: card.options[1].id });
+    expect(log.items).toContainEqual(expect.objectContaining({ nodeId: "n1", type: "node_updated" }));
+    expect((await select(card.options[0].id)).ok).toBe(false);
+  });
+
+  it.each(["manual", "edit", "regenerate", "reopen"])("expires the source after %s", async action => {
+    const { session, cards, offer, store } = harness();
+    const card = await offer();
+    if (action === "manual") await session.send({ nodeId: "n1", text: "manual follow-up" });
+    if (action === "edit") await session.editResend({ nodeId: "n1", seq: 0, text: "replaced" });
+    if (action === "regenerate") await session.regenerate("n1");
+    if (action === "reopen") {
+      session.open("sess2");
+      expect((await session.selectResearchChoice("n1", card.sourceId, card.options[0].id)).ok).toBe(false);
+      session.open("sess");
+      expect(cards()).toEqual([{ ...card, interactive: false }]);
+    }
+    const before = store.listMessages("n1").length;
+    expect((await session.selectResearchChoice("n1", card.sourceId, card.options[0].id)).ok).toBe(false);
+    expect(store.listMessages("n1")).toHaveLength(before);
+    expect(cards().every(c => !c.interactive && !c.selectedId)).toBe(true);
+  });
+
+  it("keeps parent proposals read-only in both branch modes", async () => {
+    const { session, offer, store } = harness();
+    const card = await offer();
+    for (const mode of ["canvas-node", "new-session"] as const) {
+      const branch = session.branchFromMessage({ nodeId: "n1", sourceSeq: store.listMessages("n1").length - 1, mode });
+      expect(branch.ok).toBe(true);
+      if (mode === "new-session") expect(session.open(branch.sessionId!)[0].messages.at(-1)?.researchChoice).toEqual({ ...card, interactive: false });
+      expect((await session.selectResearchChoice(branch.nodeId!, card.sourceId, card.options[0].id)).ok).toBe(false);
+    }
+  });
+
+  it("replays an unknown version as plain text and ignores unmarked or external tool results", async () => {
+    const { session, store, offer, cards } = harness();
+    const card = await offer();
+    const rows = store.listMessages("n1");
+    const result = rows.at(-1)!.content as Extract<AgentMessage, { role: "toolResult" }>;
+    const details = result.details as Record<string, string>;
+    store.replaceMessageContent("n1", rows.length - 1, { ...result, details: { ...details, version: 8 } });
+    expect(cards()).toEqual([{ question: "", options: [], sourceId: card.sourceId, fallbackText: card.fallbackText, interactive: false }]);
+    expect((await session.selectResearchChoice("n1", card.sourceId, card.options[0].id)).ok).toBe(false);
+    store.replaceMessageContent("n1", rows.length - 1, { ...result, toolName: "mcp__other__offer_choices" });
+    expect(cards()).toEqual([]);
+    store.replaceMessageContent("n1", rows.length - 1, { ...result, isError: true });
+    expect(cards()).toEqual([]);
+    rows.at(-1)!.meta = undefined;
+    store.replaceMessageContent("n1", rows.length - 1, result);
+    expect(cards()).toEqual([]);
+  });
+
+  it("leaves a choice available when its user message cannot be persisted", async () => {
+    const { session, store, offer, cards, afterPrompt } = harness();
+    const card = await offer();
+    vi.spyOn(store, "appendMessages").mockImplementationOnce(() => { throw new Error("disk full"); });
+    expect((await session.selectResearchChoice("n1", card.sourceId, card.options[0].id)).ok).toBe(false);
+    expect(cards()).toEqual([card]);
+    expect(afterPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps cancelled offers in the tool timeline only", async () => {
+    const { session, cards, afterPrompt } = harness();
+    const gate = deferred();
+    afterPrompt.mockImplementationOnce(() => gate.promise);
+    const run = session.send({ nodeId: "n1", text: "offer" });
+    await vi.waitFor(() => expect(afterPrompt).toHaveBeenCalled());
+    session.abort("n1");
+    gate.resolve();
+    expect(await run).toMatchObject({ ok: false, reason: "aborted" });
+    expect(cards()).toEqual([]);
+    expect(session.list("sess")[0].messages.filter(m => m.role === "tool")).toHaveLength(2);
+  });
+});
+
 describe("createAgentSession turn runner integration", () => {
   it("creates an independent chat branch from a message boundary", () => {
     const store = new MemoryStore([user("first"), assistant("answer"), user("later")]);
@@ -984,6 +1161,9 @@ describe("createAgentSession turn runner integration", () => {
 
     expect(getNodeInit!(child.id)?.systemPrompt).toContain("parent persona");
     expect(getNodeInit!(child.id)?.systemPrompt).toContain("File tool path contract");
+    expect(getNodeInit!(child.id)?.systemPrompt).toContain("Research Visuals");
+    expect(getNodeInit!(child.id)?.systemPrompt).not.toContain("ChoiceSurface");
+    expect(getNodeInit!(child.id)?.systemPrompt).not.toContain("@select");
   });
 
   it("inherits the parent's selected model and thinking level for a child node", () => {
@@ -1293,6 +1473,7 @@ describe("createAgentSession turn runner integration", () => {
   it("drives automatic compaction from the resolved model window instead of the legacy threshold", async () => {
     const store = new MemoryStore([user("old question " + "x".repeat(8_000)), assistant("old answer " + "x".repeat(8_000))]);
     const engineMessages = store.listMessages("n1").map((message) => message.content);
+    const contextWindowTokens = 8_000;
     const summarize = vi.fn(async (_input: unknown, options: { model?: unknown }) => {
       expect(options.model).toMatchObject({ providerId: "local", modelId: "tiny" });
       return { summary: "## Goal\nmodel-aware summary" };
@@ -1306,7 +1487,7 @@ describe("createAgentSession turn runner integration", () => {
       resolveContextModel: vi.fn(async () => ({
         providerId: "local",
         modelId: "tiny",
-        contextWindowTokens: 5_000,
+        contextWindowTokens,
         maxOutputTokens: 500,
         available: true,
       })),
@@ -1325,14 +1506,14 @@ describe("createAgentSession turn runner integration", () => {
     const checkpoint = store.listMessages("n1").find((message) => (message.content as any).role === "loomContextCheckpoint")?.content as any;
     expect(checkpoint.diagnostics).toMatchObject({
       model: { providerId: "local", modelId: "tiny" },
-      contextWindowTokens: 5_000,
+      contextWindowTokens,
       reserveOutputTokens: 500,
       accountingSource: "estimated",
     });
     await expect(session.budget("n1")).resolves.toMatchObject({
       model: { providerId: "local", modelId: "tiny" },
-      contextWindowTokens: 5_000,
-      safeInputBudget: 4_500,
+      contextWindowTokens,
+      safeInputBudget: contextWindowTokens - 500,
     });
   });
 
@@ -1399,8 +1580,8 @@ describe("createAgentSession turn runner integration", () => {
       ids: { message: () => "cp-preflight" },
       clock: { now: () => 201 },
       getApiKey: () => "key",
-      // Window fits Loom's full prompt + tools; the long tail is what crosses the threshold.
-      resolveContextModel: async () => ({ ...(await contextModel()), contextWindowTokens: 6_000 }),
+      // Window fits Loom's full prompt (including OpenUI) and tools; the long tail crosses the threshold.
+      resolveContextModel: async () => ({ ...(await contextModel()), contextWindowTokens: 8_000 }),
       compaction: {
         tailBudgetTokens: 2,
         summarize: vi.fn(async () => ({ summary: "## Goal\npreflight summary" })),
@@ -1495,8 +1676,8 @@ describe("createAgentSession turn runner integration", () => {
     await expect((session as any).compact("n1")).resolves.toMatchObject({ ok: true, node: { id: "n1" } });
     // The projected checkpoint includes the system/tool envelope in addition
     // to the short summary and retained tail.
-    // The normal-node task delegation schema is part of the fixed tool envelope.
-    expect((await session.budget("n1")).withoutAncestors).toBeLessThan(3_200);
+    // The normal-node task delegation, research-offer schemas, and OpenUI visual prompt are part of the fixed envelope.
+    expect((await session.budget("n1")).withoutAncestors).toBeLessThan(5_000);
   });
 
   it("includes system prompt and skill index in the visible send budget", async () => {

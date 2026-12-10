@@ -33,7 +33,10 @@ import { ProjectFileWorkspace } from "./projectFiles/fileWorkspace";
 import { assertRendererSender } from "./fileIpcAuthorization";
 import { registerMcpIpc } from "./mcp/ipc";
 import { FileArtifactRegistry } from "./fileArtifacts";
-import { parseArtifactActionRequest } from "../common/fileArtifacts";
+import {
+  parseArtifactActionRequest,
+  parseArtifactTableReadRequest,
+} from "../common/fileArtifacts";
 import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
 import { createRuntimeModelsFromRegistry } from "./modelConfig/runtimeModels";
 
@@ -348,6 +351,11 @@ function registerIpc() {
     }
     const error = await shell.openPath(resolved.record.absolutePath);
     return { ok: !error, error: error ? "open-failed" : undefined, message: error || undefined };
+  });
+  ipcMain.handle("artifact:readTableData", async (event, request: unknown) => {
+    assertRendererSender(event, win);
+    const parsed = parseArtifactTableReadRequest(request);
+    return fileArtifacts.readTableData(parsed.id);
   });
   ipcMain.handle("session:list", (_e, projectId: string) => {
     return store.listSessions(projectId);

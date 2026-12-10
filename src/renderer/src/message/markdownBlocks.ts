@@ -8,7 +8,7 @@ export function splitMarkdownBlocks(markdown: string): string[] {
   const blocks: string[] = [];
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
   let current: string[] = [];
-  let fenced = false;
+  let activeFence: { char: "`" | "~"; length: number } | null = null;
 
   const flush = () => {
     if (current.length === 0) return;
@@ -18,14 +18,46 @@ export function splitMarkdownBlocks(markdown: string): string[] {
   };
 
   for (const line of lines) {
-    const fence = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-    if (!fenced && !line.trim()) {
+    if (!activeFence && !line.trim()) {
       flush();
       continue;
     }
     current.push(line);
-    if (fence) fenced = !fenced;
+    if (!activeFence) {
+      const open = /^\s{0,3}(`{3,}|~{3,})([^`]*)$/.exec(line);
+      if (open && (open[1]![0] === "~" || !open[2]!.includes("`"))) {
+        activeFence = { char: open[1]![0] as "`" | "~", length: open[1]!.length };
+      }
+    } else {
+      const close = /^\s{0,3}(`{3,}|~{3,})\s*$/.exec(line);
+      if (close && close[1]![0] === activeFence.char && close[1]!.length >= activeFence.length) {
+        activeFence = null;
+      }
+    }
   }
   flush();
   return blocks;
+}
+
+/**
+ * Returns true if the Markdown block ends inside an unclosed fenced code block.
+ */
+export function hasUnclosedCodeFence(block: string): boolean {
+  if (!block) return false;
+  const lines = block.replace(/\r\n?/g, "\n").split("\n");
+  let activeFence: { char: "`" | "~"; length: number } | null = null;
+  for (const line of lines) {
+    if (!activeFence) {
+      const open = /^\s{0,3}(`{3,}|~{3,})([^`]*)$/.exec(line);
+      if (open && (open[1]![0] === "~" || !open[2]!.includes("`"))) {
+        activeFence = { char: open[1]![0] as "`" | "~", length: open[1]!.length };
+      }
+    } else {
+      const close = /^\s{0,3}(`{3,}|~{3,})\s*$/.exec(line);
+      if (close && close[1]![0] === activeFence.char && close[1]!.length >= activeFence.length) {
+        activeFence = null;
+      }
+    }
+  }
+  return activeFence !== null;
 }

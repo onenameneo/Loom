@@ -38,6 +38,8 @@ import type { FileArtifactRegistry } from "./fileArtifacts";
 // 本文件只做「组装 + IPC 转调」，不含业务逻辑。IPC channel/DTO 形状保持不变。
 // ---------------------------------------------------------------------------
 
+import { assertRendererSender } from "./fileIpcAuthorization";
+
 export type { Seed };
 
 export function registerCanvas(opts: { getWin: () => BrowserWindow | null; store: Store; userDataDir?: string; homeDir?: string; memory?: MemoryRuntimePort; getLocale?: () => "zh-CN" | "en"; fileArtifacts?: FileArtifactRegistry }) {
@@ -175,6 +177,22 @@ export function registerCanvas(opts: { getWin: () => BrowserWindow | null; store
   ipcMain.handle("node:branchFromMessage", (_e, arg: { nodeId: string; sourceSeq: number; mode: "new-session" | "canvas-node" }) =>
     runtime.branchFromMessage(arg),
   );
+  ipcMain.handle("node:select-research-choice", (event, arg: unknown) => {
+    assertRendererSender(event, getWin());
+    if (event.senderFrame !== event.sender.mainFrame || !arg || typeof arg !== "object") return { ok: false, reason: "invalid_choice" };
+    const { nodeId, sourceId, optionId } = arg as Record<string, unknown>;
+    const validId = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= 256;
+    if (!validId(nodeId) || !validId(sourceId) || !validId(optionId)) return { ok: false, reason: "invalid_choice" };
+    return runtime.selectResearchChoice(nodeId, sourceId, optionId);
+  });
+  ipcMain.handle("node:create-research-branch", (event, arg: unknown) => {
+    assertRendererSender(event, getWin());
+    if (event.senderFrame !== event.sender.mainFrame || !arg || typeof arg !== "object") return { ok: false, reason: "invalid_branch" };
+    const { nodeId, sourceId, optionId } = arg as Record<string, unknown>;
+    const validId = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= 256;
+    if (!validId(nodeId) || !validId(sourceId) || !validId(optionId)) return { ok: false, reason: "invalid_branch" };
+    return runtime.createResearchBranch(nodeId, sourceId, optionId);
+  });
   ipcMain.handle("node:send", (_e, arg: { nodeId: string; text: string; images?: { data: string; mimeType: string }[]; skillIds?: string[]; mentions?: FileMentionRef[]; selectionNotes?: SelectionContextNote[] }) =>
     runtime.send(arg),
   );

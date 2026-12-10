@@ -1,4 +1,4 @@
-import type { LiveTurnContentPart, ToolCanvasEventPayload } from "../env";
+import type { LiveTurnContentPart, NodeMsg, ToolCanvasEventPayload } from "../env";
 
 export type ToolCallState = "start" | "update" | "end";
 
@@ -55,6 +55,7 @@ export interface ToolTimelineMessage {
   contentParts?: LiveTurnContentPart[];
   images?: unknown[];
   artifacts?: unknown[];
+  researchChoice?: NodeMsg["researchChoice"];
   seq?: number;
   toolCall?: ToolCallView;
 }
@@ -97,17 +98,17 @@ export function groupTurnTimelineMessages<T extends ToolTimelineMessage & { id: 
       const thinking = thinkingParts?.length
         ? thinkingParts.map((part) => part.text).join("")
         : message.thinking;
-      const hasOutput = Boolean(message.text.trim() || message.contentParts?.some((part) => part.kind === "text" && part.text.trim()) || message.images?.length || message.artifacts?.length);
+      const hasOutput = Boolean(message.researchChoice || message.text.trim() || message.contentParts?.some((part) => part.kind === "text" && part.text.trim()) || message.images?.length || message.artifacts?.length);
       if (!hasOutput && !thinking?.trim()) return;
 
       // The transcript has no final-answer flag. Text preceding a later tool
       // call is progress; text after the last tool stays readable, including questions.
-      if (index < lastTool && !message.images?.length && !message.artifacts?.length) {
+      if (index < lastTool && !message.researchChoice && !message.images?.length && !message.artifacts?.length) {
         addProcess(message);
         return;
       }
       if (thinking?.trim()) {
-        addProcess({ ...message, text: "", thinking, contentParts: thinkingParts, images: undefined, artifacts: undefined, seq: hasOutput ? undefined : message.seq });
+        addProcess({ ...message, text: "", thinking, contentParts: thinkingParts, images: undefined, artifacts: undefined, researchChoice: undefined, seq: hasOutput ? undefined : message.seq });
       }
       if (hasOutput) {
         items.push({ kind: "message", message: thinking?.trim()
@@ -156,7 +157,7 @@ export function upsertToolTimelineMessage<T extends ToolTimelineMessage>(
     return copy;
   }
   const last = messages.at(-1);
-  const base = last?.role === "assistant" && last.text === "" && !last.thinking?.trim() ? messages.slice(0, -1) : messages;
+  const base = last?.role === "assistant" && last.text === "" && !last.researchChoice && !last.thinking?.trim() ? messages.slice(0, -1) : messages;
   return [...base, createMessage(toolCall)];
 }
 

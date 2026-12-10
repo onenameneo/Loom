@@ -38,6 +38,35 @@ export interface FileArtifactActionResult {
   preview?: { projectId: string; root: string; path: string };
 }
 
+export const ARTIFACT_TABLE_MAX_BYTES = 5 * 1024 * 1024;
+export const ARTIFACT_TABLE_MAX_ROWS = 50_000;
+export const ARTIFACT_TABLE_MAX_COLUMNS = 64;
+
+export type FileArtifactTableCell = string | number | boolean | null;
+
+export type FileArtifactTableErrorCode =
+  | "not-found"
+  | "stale"
+  | "unavailable"
+  | "unsupported"
+  | "too-large"
+  | "invalid-data"
+  | "read-failed";
+
+export interface FileArtifactTableReadRequest {
+  id: string;
+}
+
+export interface FileArtifactTableDataResult {
+  ok: boolean;
+  error?: FileArtifactTableErrorCode;
+  message?: string;
+  columns?: string[];
+  rows?: Array<Record<string, FileArtifactTableCell>>;
+  totalRows?: number;
+  truncated?: boolean;
+}
+
 export const FILE_ARTIFACT_LINK_PREFIX = "loom-file://artifact/";
 const artifactIdPattern = /^artifact_[A-Za-z0-9_-]{8,128}$/;
 
@@ -107,6 +136,14 @@ export function parseArtifactActionRequest(value: unknown): FileArtifactActionRe
   const action = candidate.action;
   if (action !== "open" && action !== "reveal" && action !== "preview") throw new TypeError("artifact action is invalid");
   return { id: artifactId(candidate.id), action };
+}
+
+export function parseArtifactTableReadRequest(value: unknown): FileArtifactTableReadRequest {
+  const candidate = asRecord(value, "artifact table request");
+  if (Object.prototype.hasOwnProperty.call(candidate, "path") || Object.prototype.hasOwnProperty.call(candidate, "absolutePath")) {
+    throw new TypeError("artifact table requests must use an opaque id");
+  }
+  return { id: artifactId(candidate.id) };
 }
 
 export function artifactLink(ref: Pick<FileArtifactRef, "id">): string {

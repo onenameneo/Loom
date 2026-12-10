@@ -160,7 +160,7 @@ type CanvasProps = {
   onReturnChat?: (nodeId: string) => void;
   onTreeChange?: () => void;
   onCreateChatBranch?: (sourceNodeId: string, sourceSeq: number) => void | Promise<void>;
-  onOpenChild?: (nodeId: string) => void;
+  onOpenChild?: (nodeId: string, node?: CanvasNodeDto) => void;
 };
 
 export default function Canvas(props: CanvasProps) {
@@ -218,6 +218,7 @@ function CanvasContent({
     sourceSeq: number,
     mode: MessageBranchMode,
   ) => void | Promise<void>>(async () => {});
+  const insertCreatedNodeRef = useRef<(created: CanvasNodeDto, sourceNodeId: string) => void>(() => {});
   const layoutStore = useCanvasLayoutStore();
   const layoutPersistence = useCanvasLayoutPersistence(sessionId);
   const resizeSessionRef = useRef(new ResizeSession());
@@ -568,7 +569,11 @@ function CanvasContent({
       onTreeChange: () => treeChangeRef.current?.(),
       onMessageBranch: (sourceNodeId: string, sourceSeq: number, mode: MessageBranchMode) =>
         messageBranchRef.current(sourceNodeId, sourceSeq, mode),
-      onOpenChild: (nodeId: string) => {
+      onOpenChild: (nodeId: string, created?: CanvasNodeDto) => {
+        if (created) {
+          insertCreatedNodeRef.current(created, created.parentId ?? nodeId);
+          treeChangeRef.current?.();
+        }
         setNodes((nodes) => nodes.map((node) => ({ ...node, selected: node.id === nodeId })));
         onOpenChild?.(nodeId);
       },
@@ -651,6 +656,38 @@ function CanvasContent({
     }),
     [applyResizeLayout, layoutStore, onOpenChild, onReturnChat, setNodes, sessionId],
   );
+
+  const insertCreatedNode = useCallback((created: CanvasNodeDto, sourceNodeId: string) => {
+    if (nodes.some((node) => node.id === created.id)) return;
+    const sourceNode = nodes.find((node) => node.id === sourceNodeId);
+    const baseX = sourceNode?.position.x ?? ROOT_X;
+    const baseY = sourceNode?.position.y ?? ROOT_Y;
+    const siblings = nodes.filter((node) => (node.data as any)?.parentId === sourceNodeId).length;
+    const preferredLayout = {
+      x: baseX + CARD_W + GAP_X,
+      y: baseY + siblings * ROW_H,
+      width: CARD_W,
+      height: NODE_H,
+    };
+    const initialLayout = findBranchPlacement({
+      existing: nodes.map(readNodeLayout),
+      preferred: preferredLayout,
+      gapX: GAP_X,
+      rowH: ROW_H,
+    });
+    const nodeActions = actions();
+    titleRef.current.set(created.id, created.title);
+    setNodes((current) => {
+      if (current.some((node) => node.id === created.id)) return current;
+      return current.concat(toNode(created, { x: initialLayout.x, y: initialLayout.y }, model, true, nodeActions, initialLayout, t));
+    });
+    layoutStore.enqueue(sessionId, created.id, initialLayout);
+    const label = created.seed ? (created.seed.text.length > 14 ? `${created.seed.text.slice(0, 14)}…` : created.seed.text) : undefined;
+    setEdges((current) => current.some((edge) => edge.id === `e-${sourceNodeId}-${created.id}`)
+      ? current
+      : current.concat({ id: `e-${sourceNodeId}-${created.id}`, source: sourceNodeId, target: created.id, ...(label ? { label } : {}) }));
+  }, [actions, layoutStore, model, nodes, sessionId, setEdges, setNodes, t]);
+  insertCreatedNodeRef.current = insertCreatedNode;
 
   useEffect(() => subscribeNodeUpdates((update) => {
     if (update.sessionId !== sessionId) return;
@@ -807,36 +844,11 @@ function CanvasContent({
       const result = await window.api.canvas.branchFromMessage({ nodeId: sourceNodeId, sourceSeq, mode });
       if (!result.ok || !result.node) throw new Error(result.reason ?? "创建画布分支失败");
 
-      const sourceNode = nodes.find((node) => node.id === sourceNodeId);
-      const baseX = sourceNode?.position.x ?? ROOT_X;
-      const baseY = sourceNode?.position.y ?? ROOT_Y;
-      const siblings = nodes.filter((node) => (node.data as any)?.parentId === sourceNodeId).length;
-      const preferredLayout = {
-        x: baseX + CARD_W + GAP_X,
-        y: baseY + siblings * ROW_H,
-        width: CARD_W,
-        height: NODE_H,
-      };
-      const initialLayout = findBranchPlacement({
-        existing: nodes.map(readNodeLayout),
-        preferred: preferredLayout,
-        gapX: GAP_X,
-        rowH: ROW_H,
-      });
-      const nodeActions = actions();
-      titleRef.current.set(result.node.id, result.node.title);
-      setNodes((current) => {
-        if (current.some((node) => node.id === result.node!.id)) return current;
-        return current.concat(toNode(result.node!, { x: initialLayout.x, y: initialLayout.y }, model, true, nodeActions, initialLayout, t));
-      });
-      layoutStore.enqueue(sessionId, result.node.id, initialLayout);
-      setEdges((current) => current.some((edge) => edge.id === `e-${sourceNodeId}-${result.node!.id}`)
-        ? current
-        : current.concat({ id: `e-${sourceNodeId}-${result.node!.id}`, source: sourceNodeId, target: result.node!.id }));
+      insertCreatedNode(result.node, sourceNodeId);
       onSelectedNode?.(result.node.id);
       treeChangeRef.current?.();
     },
-    [actions, layoutStore, model, nodes, onCreateChatBranch, onSelectedNode, sessionId, setEdges, setNodes, t],
+    [insertCreatedNode, onCreateChatBranch, onSelectedNode],
   );
   messageBranchRef.current = branchFromMessage;
 

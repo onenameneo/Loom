@@ -35,7 +35,31 @@ interface MarkdownNode {
   children?: MarkdownNode[];
 }
 
-/** Operate on parsed nodes so link destinations, code and images stay intact. */
+/** Collect unique artifacts across node messages, keeping the previous array reference when unchanged. */
+export function collectStableArtifacts(
+  messages: ReadonlyArray<{ artifacts?: FileArtifactRef[] }>,
+  previous: FileArtifactRef[],
+): FileArtifactRef[] {
+  const byId = new Map<string, FileArtifactRef>();
+  for (const message of messages) {
+    for (const artifact of message.artifacts ?? []) {
+      byId.set(artifact.id, artifact);
+    }
+  }
+  const next = Array.from(byId.values());
+  if (
+    next.length === previous.length &&
+    next.every((item, index) => {
+      const prev = previous[index];
+      return prev !== undefined && prev.id === item.id && prev.status === item.status && prev.version === item.version;
+    })
+  ) {
+    return previous;
+  }
+  return next;
+}
+
+/** Operate on parsed nodes so link destinations, images, and code stay intact. */
 export function remarkArtifactLinks(artifacts: FileArtifactRef[] = []) {
   const identities = [...new Set(artifacts.flatMap((artifact) => [artifact.displayPath, artifact.project?.path, artifact.name]
     .filter((value): value is string => Boolean(value))))].sort((a, b) => b.length - a.length);

@@ -155,6 +155,8 @@ export interface BranchSource {
 export interface NodeBranchPoint {
   sourceNodeId: string;
   sourceMessageSeq: number;
+  /** Set when this child was created by a research branch card. */
+  choice?: { sourceId: string; optionId: string };
 }
 
 /** Durable, renderer-owned resume state. Transcript and node layout stay in their own records. */

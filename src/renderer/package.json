@@ -1,0 +1,11 @@
+{
+  "name": "@loom/renderer",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@openuidev/lang-core": "^1.3.0",
+    "@openuidev/react-lang": "^1.3.0",
+    "echarts": "^6.1.0",
+    "zod": "3.25.76"
+  }
+}

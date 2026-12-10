@@ -6,7 +6,11 @@ import type { SelectionContextNote } from "../common/selectionContext";
 import type { AgentMetricTotals } from "../common/telemetry";
 import type { McpConfigInput, McpSafeServerDto, McpSettingsSnapshot, McpSaveRequest, McpScopeContext } from "../common/mcp";
 import type { LiveTurnEvent, LiveTurnSnapshot } from "../common/liveTurns";
-import type { FileArtifactActionRequest, FileArtifactActionResult } from "../common/fileArtifacts";
+import type {
+  FileArtifactActionRequest,
+  FileArtifactActionResult,
+  FileArtifactTableDataResult,
+} from "../common/fileArtifacts";
 import type {
   ExternalAgentEvent,
   ExternalAgentHistorySession,
@@ -142,6 +146,10 @@ const api = {
       ipcRenderer.on("node:trace:update", handler);
       return () => ipcRenderer.removeListener("node:trace:update", handler);
     },
+    selectResearchChoice: (nodeId: string, sourceId: string, optionId: string): Promise<{ ok: boolean; reason?: string }> =>
+      ipcRenderer.invoke("node:select-research-choice", { nodeId, sourceId, optionId }),
+    createResearchBranch: (nodeId: string, sourceId: string, optionId: string): Promise<any> =>
+      ipcRenderer.invoke("node:create-research-branch", { nodeId, sourceId, optionId }),
     reset: (nodeId: string): Promise<{ ok: boolean }> => ipcRenderer.invoke("node:reset", nodeId),
     skills: (nodeId: string): Promise<any> => ipcRenderer.invoke("node:skills", nodeId),
     enableSkill: (nodeId: string, skillId: string): Promise<any> =>
@@ -327,6 +335,8 @@ const api = {
   artifacts: {
     action: (request: FileArtifactActionRequest): Promise<FileArtifactActionResult> =>
       ipcRenderer.invoke("artifact:action", request),
+    readTableData: (id: string): Promise<FileArtifactTableDataResult> =>
+      ipcRenderer.invoke("artifact:readTableData", { id }),
   },
   sessions: {
     list: (projectId: string): Promise<any[]> => ipcRenderer.invoke("session:list", projectId),

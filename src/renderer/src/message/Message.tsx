@@ -1,4 +1,4 @@
-import { memo, useId, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { BookOpen, Brain, Check, ChevronDown, ChevronUp, Copy, FileText, FolderOpen, Pencil, RefreshCcw } from "lucide-react";
@@ -7,24 +7,49 @@ import { artifactIdFromLink, artifactLink } from "../../../common/fileArtifacts"
 import type { FileMentionRef } from "../../../common/fileMentions";
 import type { LiveTurnContentPart } from "../../../common/liveTurns";
 import type { SelectionContextNote } from "../../../common/selectionContext";
-import type { NodeMsg } from "../env";
+import type { CanvasNodeDto, NodeMsg } from "../env";
 import { IconSplit } from "../icons";
 import { MessageBranchDialog, type MessageBranchMode } from "../canvas/MessageBranchDialog";
 import { buttonClassName, cn, fieldClassName } from "../ui/styles";
+import { ResearchChoiceCard } from "./ResearchChoiceCard";
 import { CodeBlock } from "./CodeBlock";
+import { OpenUiBlock } from "../openui/OpenUiBlock";
 import { useI18n } from "../i18n/I18nProvider";
-import { splitMarkdownBlocks } from "./markdownBlocks";
+import { hasUnclosedCodeFence, splitMarkdownBlocks } from "./markdownBlocks";
 import { artifactForPath, remarkArtifactLinks } from "./fileArtifacts";
 
 export type MsgRole = "user" | "assistant" | "error" | "tool" | "skill" | "checkpoint";
 export type Density = "compact" | "comfortable";
 type CheckpointInfo = NonNullable<NodeMsg["checkpoint"]>;
 const CHECKPOINT_SUMMARY_LIMIT = 4_000;
-const ARTIFACT_COLLAPSE_LIMIT = 5;
 
-function renderCode({ className, children }: any, artifacts: FileArtifactRef[] = [], onArtifactOpen?: (id: string) => void) {
-  const match = /language-(\w+)/.exec(className || "");
+const ARTIFACT_COLLAPSE_LIMIT = 5;
+function renderCode(
+  { className, children }: any,
+  artifacts: FileArtifactRef[] = [],
+  onArtifactOpen?: (id: string) => void,
+  openUi?: {
+    enabled: boolean;
+    streaming: boolean;
+    density: Density;
+    artifacts?: FileArtifactRef[];
+    onFollowUpSubmit?: (text: string) => void | Promise<void>;
+  },
+) {
+  const match = /language-([\w-]+)/.exec(className || "");
   const raw = String(children ?? "");
+  if (openUi?.enabled && (match?.[1] === "openui" || match?.[1] === "openui-lang")) {
+    return (
+      <OpenUiBlock
+        code={raw.replace(/\n$/, "")}
+        streaming={openUi.streaming}
+        density={openUi.density}
+        artifacts={openUi.artifacts ?? artifacts}
+        onArtifactOpen={onArtifactOpen}
+        onFollowUpSubmit={openUi.onFollowUpSubmit}
+      />
+    );
+  }
   if (match || raw.includes("\n")) {
     return <CodeBlock code={raw.replace(/\n$/, "")} lang={match?.[1]} />;
   }
@@ -56,10 +81,20 @@ const mdComponents = {
   ),
 };
 
-function markdownComponents(onArtifactOpen?: (id: string) => void, artifacts: FileArtifactRef[] = []) {
+function markdownComponents(
+  onArtifactOpen?: (id: string) => void,
+  artifacts: FileArtifactRef[] = [],
+  openUi?: {
+    enabled: boolean;
+    streaming: boolean;
+    density: Density;
+    artifacts?: FileArtifactRef[];
+    onFollowUpSubmit?: (text: string) => void | Promise<void>;
+  },
+) {
   return {
     ...mdComponents,
-    code: (props: any) => renderCode(props, artifacts, onArtifactOpen),
+    code: (props: any) => renderCode(props, artifacts, onArtifactOpen, openUi),
     a: ({ href, children }: any) => {
       const artifactId = artifactIdFromLink(href);
       return (
@@ -178,21 +213,71 @@ function ThinkingView({ text }: { text: string }) {
   );
 }
 
+const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock({
+  block,
+  blockStreaming,
+  density,
+  artifacts,
+  openUiArtifacts,
+  onArtifactOpen,
+  onFollowUpSubmit,
+}: {
+  block: string;
+  blockStreaming: boolean;
+  density: Density;
+  artifacts?: FileArtifactRef[];
+  openUiArtifacts?: FileArtifactRef[];
+  onArtifactOpen?: (id: string) => void;
+  onFollowUpSubmit?: (text: string) => void | Promise<void>;
+}) {
+  const remarkPlugins = useMemo<any>(
+    () => [remarkGfm, [remarkArtifactLinks, artifacts ?? []]],
+    [artifacts],
+  );
+  const components = useMemo(
+    () =>
+      markdownComponents(onArtifactOpen, artifacts, {
+        enabled: true,
+        streaming: blockStreaming,
+        density,
+        artifacts: openUiArtifacts,
+        onFollowUpSubmit,
+      }),
+    [artifacts, blockStreaming, density, onArtifactOpen, onFollowUpSubmit, openUiArtifacts],
+  );
+  return (
+    <ReactMarkdown
+      remarkPlugins={remarkPlugins}
+      components={components}
+      urlTransform={messageUrlTransform}
+    >
+      {block}
+    </ReactMarkdown>
+  );
+});
+
 function AssistantContent({
   text,
   thinking,
   contentParts,
   streaming,
+  density,
   artifacts,
+  availableArtifacts,
   onArtifactOpen,
+  onFollowUpSubmit,
 }: {
   text: string;
   thinking?: string;
   contentParts?: LiveTurnContentPart[];
   streaming: boolean;
+  density: Density;
   artifacts?: FileArtifactRef[];
+  availableArtifacts?: FileArtifactRef[];
   onArtifactOpen?: (id: string) => void;
+  onFollowUpSubmit?: (text: string) => void | Promise<void>;
 }) {
+  const openUiArtifacts = availableArtifacts?.length ? availableArtifacts : artifacts;
   const parts = contentParts?.length
     ? contentParts
     : [
@@ -201,20 +286,26 @@ function AssistantContent({
       ];
   return (
     <div className="m__md">
-      {parts.map((part) => part.kind === "thinking" ? (
+      {parts.map((part, partIndex) => part.kind === "thinking" ? (
         <ThinkingView key={part.partId} text={part.text} />
       ) : (
         <div key={part.partId} className="m__md-part">
-          {splitMarkdownBlocks(part.text).map((block, index) => (
-            <ReactMarkdown
-              key={`${part.partId}:block:${index}`}
-              remarkPlugins={[remarkGfm, [remarkArtifactLinks, artifacts ?? []]]}
-              components={markdownComponents(onArtifactOpen, artifacts)}
-              urlTransform={messageUrlTransform}
-            >
-              {block}
-            </ReactMarkdown>
-          ))}
+          {splitMarkdownBlocks(part.text).map((block, index, blocks) => {
+            const isActiveTail = streaming && partIndex === parts.length - 1 && index === blocks.length - 1;
+            const blockStreaming = isActiveTail && hasUnclosedCodeFence(block);
+            return (
+              <AssistantMarkdownBlock
+                key={`${part.partId}:block:${index}`}
+                block={block}
+                blockStreaming={blockStreaming}
+                density={density}
+                artifacts={artifacts}
+                openUiArtifacts={openUiArtifacts}
+                onArtifactOpen={onArtifactOpen}
+                onFollowUpSubmit={onFollowUpSubmit}
+              />
+            );
+          })}
         </div>
       ))}
       {streaming && <span className="m__caret" />}
@@ -230,7 +321,12 @@ type MessageProps = {
   images?: { data: string; mimeType: string }[];
   fileMentions?: FileMentionRef[];
   artifacts?: FileArtifactRef[];
+  availableArtifacts?: FileArtifactRef[];
   selectionNotes?: SelectionContextNote[];
+  researchChoice?: NodeMsg["researchChoice"];
+  choiceNodeId?: string;
+  onOpenChild?: (nodeId: string, node?: CanvasNodeDto) => void;
+  onFollowUpSubmit?: (text: string) => void | Promise<void>;
   density?: Density;
   streaming?: boolean;
   showActions?: boolean;
@@ -257,7 +353,12 @@ function equalMessageProps(previous: MessageProps, next: MessageProps) {
     previous.images === next.images &&
     previous.fileMentions === next.fileMentions &&
     previous.artifacts === next.artifacts &&
+    previous.availableArtifacts === next.availableArtifacts &&
     previous.selectionNotes === next.selectionNotes &&
+    previous.researchChoice === next.researchChoice &&
+    (!next.researchChoice || previous.choiceNodeId === next.choiceNodeId) &&
+    previous.onOpenChild === next.onOpenChild &&
+    previous.onFollowUpSubmit === next.onFollowUpSubmit &&
     previous.density === next.density &&
     previous.streaming === next.streaming &&
     previous.showActions === next.showActions &&
@@ -283,7 +384,12 @@ export const Message = memo(function Message({
   images,
   fileMentions,
   artifacts,
+  availableArtifacts,
   selectionNotes,
+  researchChoice,
+  choiceNodeId,
+  onOpenChild,
+  onFollowUpSubmit,
   density = "comfortable",
   streaming = false,
   showActions = true,
@@ -335,7 +441,7 @@ export const Message = memo(function Message({
   }
 
   async function artifactAction(id: string, action?: "open" | "reveal" | "preview") {
-    const artifact = artifacts?.find((item) => item.id === id);
+    const artifact = artifacts?.find((item) => item.id === id) ?? availableArtifacts?.find((item) => item.id === id);
     action ??= artifact?.project && (artifact.kind === "text" || artifact.kind === "image") ? "preview" : "open";
     try {
       const api = window.api?.artifacts;
@@ -352,6 +458,12 @@ export const Message = memo(function Message({
       setArtifactError(error instanceof Error ? error.message : "无法打开文件。");
     }
   }
+
+  const artifactActionRef = useRef(artifactAction);
+  artifactActionRef.current = artifactAction;
+  const handleArtifactOpen = useCallback((id: string) => {
+    void artifactActionRef.current(id);
+  }, []);
 
   async function copyArtifactPath(path: string) {
     try {
@@ -433,7 +545,18 @@ export const Message = memo(function Message({
         <span className="m__plain m__skill"><BookOpen size={13} /> {text}</span>
       ) : role === "assistant" ? (
         <>
-          <AssistantContent text={text} thinking={thinking} contentParts={contentParts} streaming={streaming} artifacts={artifacts} onArtifactOpen={(id) => void artifactAction(id)} />
+          <AssistantContent
+            text={text}
+            thinking={thinking}
+            contentParts={contentParts}
+            streaming={streaming}
+            density={density}
+            artifacts={artifacts}
+            availableArtifacts={availableArtifacts}
+            onArtifactOpen={handleArtifactOpen}
+            onFollowUpSubmit={onFollowUpSubmit}
+          />
+          {researchChoice && <ResearchChoiceCard key={researchChoice.sourceId} card={researchChoice} nodeId={choiceNodeId} onOpenChild={onOpenChild} />}
           {artifacts && artifacts.length > 0 && (
             <div className="m__artifacts nodrag" aria-label="Generated files">
               <div className="m__artifacts-header">

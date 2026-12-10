@@ -7,6 +7,7 @@ import type { SelectionContextNote } from "../../../common/selectionContext";
 import { normalizeSelectionContextNotes } from "../../../common/selectionContext";
 import { IconSplit, IconProject } from "../icons";
 import { Message } from "../message/Message";
+import { collectStableArtifacts } from "../message/fileArtifacts";
 import type { MessageBranchMode } from "./MessageBranchDialog";
 import { Composer, type ComposerImage } from "../composer/Composer";
 import { SelectionNoteCapture, addSelectionContextNote } from "../composer/SelectionContextNotes";
@@ -24,7 +25,7 @@ import { useI18n } from "../i18n/I18nProvider";
 import { QuestionNavigation } from "./QuestionNavigation";
 
 type Role = "user" | "assistant" | "error" | "tool" | "skill" | "checkpoint";
-type Msg = { id: number; role: Role; text: string; thinking?: string; contentParts?: LiveTurnContentPart[]; images?: ComposerImage[]; fileMentions?: FileMentionRef[]; selectionNotes?: SelectionContextNote[]; artifacts?: FileArtifactRef[]; seq?: number; usage?: NodeMsg["usage"]; meta?: unknown; checkpoint?: NodeMsg["checkpoint"]; toolCall?: ToolCallView; skillEvent?: NodeMsg["skillEvent"] };
+type Msg = { id: number; role: Role; text: string; thinking?: string; contentParts?: LiveTurnContentPart[]; images?: ComposerImage[]; fileMentions?: FileMentionRef[]; selectionNotes?: SelectionContextNote[]; artifacts?: FileArtifactRef[]; seq?: number; usage?: NodeMsg["usage"]; meta?: unknown; checkpoint?: NodeMsg["checkpoint"]; researchChoice?: NodeMsg["researchChoice"]; toolCall?: ToolCallView; skillEvent?: NodeMsg["skillEvent"] };
 
 function formatModelSelection(model?: ModelSelection) {
   if (!model) return undefined;
@@ -79,22 +80,7 @@ export default function ChatView({
   const initialMessagesRef = useRef({ nodeId, messages: initialMessages });
   const goSettingsRef = useRef(goSettings);
   goSettingsRef.current = goSettings;
-  const seed = (initialMessages ?? []).map((m) => ({
-    id: idRef.current++,
-    role: m.role as Role,
-    text: m.text,
-    thinking: m.thinking,
-    images: m.images,
-    fileMentions: m.fileMentions,
-    selectionNotes: m.selectionNotes,
-    artifacts: m.artifacts,
-    seq: m.seq,
-    usage: m.usage,
-    meta: m.meta,
-    checkpoint: m.checkpoint,
-    toolCall: m.toolCall,
-    skillEvent: m.skillEvent,
-  }));
+  const seed = (initialMessages ?? []).map((m) => ({ ...m, id: idRef.current++ }));
   const [msgs, setMsgs] = useState<Msg[]>(seed);
   const [draftSkills, setDraftSkills] = useState<SkillEffectiveDto[]>([]);
   const [busy, setBusy] = useState(false);
@@ -188,7 +174,7 @@ export default function ChatView({
   useTitlebarActions(titlebarActions);
 
   const reloadFromInitial = useCallback((items: NodeMsg[], targetNodeId: string, preserveLocalErrors = true) => {
-    const restored: Msg[] = items.map((m) => ({ id: idRef.current++, role: m.role as Role, text: m.text, thinking: m.thinking, images: m.images, fileMentions: m.fileMentions, selectionNotes: m.selectionNotes, artifacts: m.artifacts, seq: m.seq, usage: m.usage, meta: m.meta, checkpoint: m.checkpoint, toolCall: m.toolCall, skillEvent: m.skillEvent }));
+    const restored: Msg[] = items.map((m) => ({ ...m, id: idRef.current++ }));
     // A tree refresh can race an in-flight Node. Merge the authoritative live
     // snapshot into the refreshed transcript instead of briefly replacing it
     // with an older persisted copy.
@@ -552,6 +538,17 @@ export default function ChatView({
   const renderItems = useMemo(() => groupTurnTimelineMessages(msgs), [msgs]);
   const questions = useMemo(() => msgs.filter((message) => message.role === "user"), [msgs]);
   const questionNumbers = useMemo(() => new Map(questions.map((message, index) => [message.id, index + 1])), [questions]);
+  const nodeArtifactsRef = useRef<FileArtifactRef[]>([]);
+  const nodeArtifacts = useMemo(() => {
+    nodeArtifactsRef.current = collectStableArtifacts(msgs, nodeArtifactsRef.current);
+    return nodeArtifactsRef.current;
+  }, [msgs]);
+
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
+  const handleOpenUiSubmit = useCallback(async (text: string) => {
+    await submitRef.current(text);
+  }, []);
 
   const renderMessage = (message: Msg, process = false) => (
     <Message
@@ -562,7 +559,12 @@ export default function ChatView({
       images={message.images}
       fileMentions={message.fileMentions}
       artifacts={message.artifacts}
+      availableArtifacts={nodeArtifacts}
       selectionNotes={message.selectionNotes}
+      researchChoice={message.researchChoice}
+      choiceNodeId={!isBusy ? nodeId : undefined}
+      onOpenChild={onOpenChild}
+      onFollowUpSubmit={!isBusy ? handleOpenUiSubmit : undefined}
       showActions={!process}
       density="comfortable"
       streaming={!process && message.role === "assistant" && streaming && message.id === msgs[msgs.length - 1]?.id}

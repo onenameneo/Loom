@@ -174,7 +174,7 @@ describe("tool timeline state", () => {
       { id: 6, role: "assistant", text: "Which approach should I use?" },
     ];
     const grouped = groupTurnTimelineMessages(messages);
-    expect(grouped.filter((item) => item.kind === "message").map((item) => item.message)).toEqual([
+    expect(grouped.flatMap((item) => item.kind === "message" ? [item.message] : [])).toEqual([
       ...messages.slice(0, 4), messages[5],
     ]);
   });

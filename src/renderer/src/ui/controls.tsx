@@ -65,6 +65,7 @@ export function LoomField({
 }
 
 export function LoomSelect({
+  id,
   value,
   onValueChange,
   placeholder,
@@ -72,6 +73,7 @@ export function LoomSelect({
   disabled = false,
   children,
 }: {
+  id?: string;
   value: string;
   onValueChange: (value: string) => void;
   placeholder: string;
@@ -81,7 +83,7 @@ export function LoomSelect({
 }) {
   return (
     <Select.Root value={value || "__loom_empty__"} onValueChange={onValueChange} disabled={disabled}>
-      <Select.Trigger className={selectTriggerClassName} aria-label={ariaLabel}>
+      <Select.Trigger id={id} className={selectTriggerClassName} aria-label={ariaLabel}>
         <Select.Value placeholder={placeholder} />
         <Select.Icon className="inline-flex shrink-0 text-loom-muted"><ChevronDown size={16} /></Select.Icon>
       </Select.Trigger>
