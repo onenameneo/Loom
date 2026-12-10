@@ -18,6 +18,15 @@ describe("calc tool", () => {
     expect(result.content[0]).toMatchObject({ type: "text", text: "10 / (2 + 3) = 2" });
   });
 
+  it("supports scientific notation and standard unary/power precedence", () => {
+    expect(evaluateArithmetic("1e-3 + 2.5e-3")).toBeCloseTo(0.0035);
+    expect(evaluateArithmetic("2E+2 * 3")).toBe(600);
+    expect(evaluateArithmetic("-2 ^ 2")).toBe(-4);
+    expect(evaluateArithmetic("(-2) ^ 2")).toBe(4);
+    expect(evaluateArithmetic("2 ^ -3")).toBe(0.125);
+    expect(evaluateArithmetic("2 ^ 3 ^ 2")).toBe(512);
+  });
+
   it("rejects unsupported JavaScript-like input", () => {
     expect(() => evaluateArithmetic("process.exit()")).toThrow(/Unsupported character|Expected/);
     expect(() => evaluateArithmetic("Math.max(1,2)")).toThrow(/Unsupported character/);

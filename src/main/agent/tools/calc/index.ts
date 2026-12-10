@@ -16,7 +16,14 @@ function tokenize(expression: string): Token[] {
     if (/[0-9.]/.test(ch)) {
       let raw = "";
       while (i < expression.length && /[0-9.]/.test(expression[i])) raw += expression[i++];
-      if (!/^(?:\d+\.?\d*|\.\d+)$/.test(raw)) throw new Error(`Invalid number: ${raw}`);
+      if (i < expression.length && (expression[i] === "e" || expression[i] === "E")) {
+        raw += expression[i++];
+        if (i < expression.length && (expression[i] === "+" || expression[i] === "-")) {
+          raw += expression[i++];
+        }
+        while (i < expression.length && /[0-9]/.test(expression[i])) raw += expression[i++];
+      }
+      if (!/^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw)) throw new Error(`Invalid number: ${raw}`);
       tokens.push({ type: "num", value: Number(raw) });
       continue;
     }
@@ -55,20 +62,12 @@ export function evaluateArithmetic(expression: string): number {
     return left;
   }
   function parseTerm(): number {
-    let left = parsePower();
+    let left = parseUnary();
     while (peek()?.type === "op" && (peek() as any).value.match(/^[*/]$/)) {
       const op = consume().value;
-      const right = parsePower();
+      const right = parseUnary();
       if (op === "/" && right === 0) throw new Error("Division by zero");
       left = op === "*" ? left * right : left / right;
-    }
-    return left;
-  }
-  function parsePower(): number {
-    let left = parseUnary();
-    if (peek()?.type === "op" && (peek() as any).value === "^") {
-      consume();
-      left = left ** parsePower();
     }
     return left;
   }
@@ -78,7 +77,15 @@ export function evaluateArithmetic(expression: string): number {
       const value = parseUnary();
       return op === "-" ? -value : value;
     }
-    return parsePrimary();
+    return parsePower();
+  }
+  function parsePower(): number {
+    let left = parsePrimary();
+    if (peek()?.type === "op" && (peek() as any).value === "^") {
+      consume();
+      left = left ** parseUnary();
+    }
+    return left;
   }
   function parsePrimary(): number {
     const token = consume();
