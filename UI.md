@@ -2,7 +2,7 @@
 
 > **HOW。** 视觉语言（what/why）见 [DESIGN.md](DESIGN.md)；token 的**值**只在
 > `src/renderer/src/tokens.css` 定义。实现规则在这里维护。视觉决策有变化时，
-> 同步更新 `DESIGN.md` 的对应章节和决策记录。
+> 同步更新 `DESIGN.md` 的对应章节。
 
 ## 1. 样式分层
 
@@ -40,7 +40,7 @@
 1. 在 `tokens.css` 定义语义值。随主题变化的值分别定义 light/dark，共用值定义在 `:root`。
 2. 需要 Tailwind 工具类时，在 `tailwind.css` 加映射。仅供 CSS 使用的 token 直接通过 `var(--token)` 引用。
 3. 在 `DESIGN.md` 的语义 token 角色表补一行。
-4. 若 token 属于新的视觉规则，追加决策记录。
+4. 若 token 表达新的视觉规则，在 `DESIGN.md` 对应章节写明使用场景。
 
 ## 3. CSS 类名
 
