@@ -5,6 +5,18 @@ import { Disclosure } from "../ui/Disclosure";
 import { ToolCallTimeline } from "./ToolCallTimeline";
 import { toolCallSubject, type ToolTimelineMessage } from "./toolTimeline";
 
+const COLLAPSED_ERROR_LINE_LIMIT = 180;
+
+function compactErrorSummary(summary: string | undefined, fallback: string): string {
+  const firstLine = (summary || fallback)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean) || fallback;
+  return firstLine.length > COLLAPSED_ERROR_LINE_LIMIT
+    ? `${firstLine.slice(0, COLLAPSED_ERROR_LINE_LIMIT - 1)}…`
+    : firstLine;
+}
+
 export function TurnProcess<T extends ToolTimelineMessage & { id: string | number }>({
   messages, running = false, awaitingApproval = false, outcome, density = "comfortable", focusMessageSeq, renderMessage, onOpenChild,
 }: {
@@ -38,6 +50,7 @@ export function TurnProcess<T extends ToolTimelineMessage & { id: string | numbe
     : t("process.done");
   const containsFocus = typeof focusMessageSeq === "number" && messages.some((message) => message.seq === focusMessageSeq);
   const statusLabel = calls.length || outcome === "aborted" || outcome === "failed" ? status : running ? t("process.thinking") : t("process.label");
+  const showCollapsedErrors = !open && errors.length > 0 && (running || outcome === "failed" || outcome === "aborted");
 
   useLayoutEffect(() => {
     if (containsFocus) setOpen(true);
@@ -61,9 +74,12 @@ export function TurnProcess<T extends ToolTimelineMessage & { id: string | numbe
           {errors.length > 0 && <span className="turn-process__error-count">{t("process.errorCount", { count: errors.length })}</span>}
         </button>
       }
-      afterTrigger={errors.length > 0 && (
+      afterTrigger={showCollapsedErrors && (
         <div className="turn-process__errors" role="status">
-          {errors.map((call) => <div key={call.id}><CircleX size={13} aria-hidden="true" /><span>{call.summary || call.name}</span></div>)}
+          {errors.map((call) => {
+            const label = compactErrorSummary(call.summary, call.name);
+            return <div key={call.id} title={call.summary || call.name}><CircleX size={13} aria-hidden="true" /><span>{label}</span></div>;
+          })}
         </div>
       )}
       contentClassName="process-content"

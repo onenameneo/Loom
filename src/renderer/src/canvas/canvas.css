@@ -278,6 +278,10 @@
 }
 .turn-process__errors span {
   min-width: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow-wrap: anywhere;
 }
 .tool-timeline {

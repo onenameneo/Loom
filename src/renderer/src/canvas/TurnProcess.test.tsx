@@ -59,6 +59,40 @@ describe("turn process disclosure", () => {
     expect(screen.getByRole("button", { name: /执行失败.*1 个错误/ }).getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("keeps recovered intermediate tool errors tucked inside completed turns", () => {
+    const recovered: ProcessMessage[] = [{
+      ...messages[1],
+      toolCall: {
+        ...messages[1].toolCall!,
+        name: "run_command",
+        isError: true,
+        summary: "Command failed with exit code 1\ncwd: /tmp\nargv: python3 -c print(1)\nstderr:\nTraceback...",
+      },
+    }];
+    render(<TurnProcess messages={recovered} renderMessage={renderMessage} outcome="completed" />);
+    expect(screen.queryByRole("status")).toBeNull();
+    const trigger = screen.getByRole("button", { name: /已完成.*1 个错误/ });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(trigger);
+    expect(screen.getByRole("button", { name: /命令.*Command failed with exit code 1/ })).toBeTruthy();
+  });
+
+  it("compacts multi-line tool diagnostics in collapsed failed turns", () => {
+    const failed: ProcessMessage[] = [{
+      ...messages[1],
+      toolCall: {
+        ...messages[1].toolCall!,
+        name: "run_command",
+        isError: true,
+        summary: "Command failed with exit code 1\ncwd: /tmp\nargv: python3 -c long_script\nstderr:\nAttributeError",
+      },
+    }];
+    render(<TurnProcess messages={failed} renderMessage={renderMessage} outcome="failed" />);
+    const statusText = screen.getByRole("status").textContent ?? "";
+    expect(statusText).toBe("Command failed with exit code 1");
+    expect(statusText).not.toContain("AttributeError");
+  });
+
   it("opens the process when navigation targets an intermediate message", () => {
     render(<TurnProcess messages={messages} renderMessage={renderMessage} focusMessageSeq={3} />);
     expect(screen.getByRole("button", { name: /已完成/ }).getAttribute("aria-expanded")).toBe("true");
