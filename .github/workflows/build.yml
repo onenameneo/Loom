@@ -1,0 +1,73 @@
+name: Build
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches:
+      - main
+      - 'build-preview/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: Check and build (macOS ARM64)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 11.17.0
+          cache: true
+
+      - name: Install dependencies and Electron
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run prepare:electron
+
+      - name: Type-check and test
+        run: |
+          pnpm typecheck
+          pnpm test
+
+      - name: Build application
+        run: pnpm build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+
+      - name: Package preview DMG
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/build-preview/')
+        run: pnpm exec electron-builder --mac dmg --arm64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Verify macOS preview
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/build-preview/')
+        run: |
+          hdiutil verify dist/*.dmg
+          app=dist/mac-arm64/Loom.app
+          ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/Loom" scripts/check-mac-preview.cjs "$app/Contents/Resources/app.asar"
+
+      - name: Upload preview DMG
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/build-preview/')
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: loom-preview-macos-arm64
+          path: dist/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

@@ -2,154 +2,88 @@
 
 [中文](README.zh.md) · [English](README.md)
 
-> A local Agent workbench that turns AI conversations into an explorable space for thinking.
+> A local AI workbench for thinking: start a conversation, branch the questions worth pursuing, and explore them side by side on a canvas.
 
-Loom starts with a conversation and lets you split a question into branches, lay them out on a canvas, and continue exploring. It also brings together project files, Agent tools, long-term memory, and a local activity view for running Agents.
-
-It is designed for research, learning, writing, coding, and any work that benefits from sustained thinking and parallel exploration.
+Linear chat works well for a single line of inquiry, but different directions get tangled in one history. Loom gives each branch its own conversation and context, with project files, agent tools, and local agent sessions in the same workbench.
 
 <p align="center">
-  <img src="assets/intro_0.gif" alt="Loom conversation interface and streaming response" width="720">
+  <img src="assets/intro-chat.png" alt="A Loom conversation comparing courtyard cooling options with an inline chart and research directions" width="960">
 </p>
 
 <p align="center">
-  <img src="assets/intro_1.png" alt="Loom branching thought canvas" width="960">
+  <img src="assets/intro-canvas.png" alt="The same conversation on Loom's canvas, with separate branches for shade trees and a removable canopy" width="960">
 </p>
 
-## Core Features
+## What you can do with Loom
 
-### Conversation and Branching Canvas
+### Turn a conversation into a research canvas
 
-- Streamed AI conversations with Markdown and code highlighting
-- Select a passage from a response and start a new conversation branch
-- Preserve branch lineage and switch between chat and canvas views
-- Organize multiple sessions inside a project, with each session expanding into a thought graph
-- Regenerate, edit and resend, continue conversations, and arrange the canvas manually
+- **Follow different lines of inquiry.** Select a passage in a reply to start a branch, or open a separate research task from a direction the agent proposes. Branches keep their links to the source as you switch between chat and canvas.
+- **Decide what a branch takes with it.** Start from the selected passage instead of the entire parent history. Attach ancestor context when you need it, and choose a model and reasoning level per branch.
+- **Keep long conversations navigable.** Jump back to earlier questions, keep long pasted text in cards, and compact context manually or automatically without losing the original messages. Inspect each node's budget and usage, and use Trace to review context assembly, compaction, and tool calls.
 
-### Context and Session Management
+### Explore results and make choices in the reply
 
-Loom treats “what enters the next request” as a first-class capability instead of concatenating the entire conversation history every time.
+- **Interactive replies.** Agents can present charts, data tables, and forms inline. Depending on the research card, choose an option to continue the conversation or open a new branch.
+- **Visible outputs.** Images generated and registered by the agent can appear inline. Preview supported table files or locate other generated files from the message.
+- **A readable record of the work.** Streaming replies group reasoning and tool activity by turn. Expand the group for tool results, approvals, and errors without crowding the conversation.
 
-- Start a branch from a selected passage to avoid carrying irrelevant context into a new question
-- Manually attach ancestor context when a continuous line of investigation is needed
-- Show context budget and token usage for each node
-- Compact long sessions through structured checkpoints while preserving the original transcript
-- Support manual compaction, automatic compaction, and context-overflow recovery
-- Inspect context projections, budget diagnostics, and Agent lifecycles through Trace
+### Work with an agent inside a project
 
-### Agent Workflows
+- Organize sessions and files by project, search directories, preview text and images, or edit code with Monaco. Reference project files and attach images when composing a message.
+- Agents can read and edit files, run commands, calculate, access the network, and make task plans. File access checks project scope, paths, and symlinks; out-of-scope, network, and destructive operations can require separate approval.
+- Use global and project-scoped Skills and MCP. Enable Skills per branch or restrict them to manual invocation. User and project memories are stored as Markdown, and candidates can be reviewed before activation.
+- Manage models and authentication in Settings using built-in models, the Models.dev catalog, or custom entries. API keys and tool execution stay in the Electron main process.
 
-- Read, write, and edit files; run commands; calculate; and make network requests
-- Build task plans, inspect tool timelines, and produce file artifacts
-- Reference images, files, and project files in a conversation
-- Use Skills and enable or disable them per branch
-- Connect MCP Servers
-- Keep tool calls behind permission and approval controls
+### Use Claude Code and Codex in the workstation
 
-### MCP Configuration Scope
+- **Sessions started in Loom:** Start or resume Claude Code and Codex sessions in a project, send text and images, switch models, follow streaming output, handle approvals, or interrupt a run. Available controls depend on the tool and model.
+- **Sessions started in a terminal:** Preview local session history read-only, without taking over running terminal sessions.
 
-Loom supports both global and project-scoped MCP configuration:
+## Install and run
 
-- Global configuration lives at `~/.loom/mcp.json` and is available across projects.
-- The active project configuration lives at `<project-root>/.loom/mcp.json` and is loaded only for a registered project context.
-- A project file is created only on the first valid project-scoped save; project entries do not inherit global transports, environment values, or credential references.
-- A same-id project entry shadows the global server for that project, while global deny rules, stricter approval policies, and a global disabled state remain effective.
-- Local stdio servers require consent per scope; consent stays in user-local state and is never written to the project file. Use environment, Loom Secret, or OAuth references instead of raw tokens in configuration files.
+Look for installers on [GitHub Releases](https://github.com/onenameneo/Loom/releases). Preview packages without platform signing may trigger security warnings on macOS or Windows. If no installer is available, run Loom from source.
 
-### Agent Design Highlights
-
-- Invoke tools on demand through a unified runtime for files, commands, calculations, network access, and MCP
-- Apply output budgets and micro-compaction so a single oversized result does not consume the remaining context
-- Track explicit lifecycle states for each Agent turn: start, execution, waiting, completion, failure, and cancellation
-- Return tool failures, timeouts, and denials as structured results so the run can be inspected and continued
-- Load Skills from global or project directories, with support for manual-only Skills to keep irrelevant instructions out of context
-- Validate project scope, paths, and symbolic links before file access; request separate authorization for out-of-scope, network, and destructive operations
-- Persist Trace and metrics for model calls, tool calls, compaction, and timing so a run can be debugged and reviewed
-
-### Project File Workspace
-
-- Organize files, sessions, and branches by project
-- Browse project directories and search files
-- Preview text, image, and code files
-- Edit project files with Monaco Editor
-- Keep Agent file access scoped to project directories
-
-### Models and Providers
-
-- Manage Providers, models, and authentication in Settings
-- Use built-in model metadata, Models.dev catalog data, or custom models
-- Support per-model context windows, reasoning capabilities, and image input capabilities
-- Choose a different model and reasoning level for each branch
-
-### Long-Term Memory and Local Agent Activity
-
-- Store user preferences, project facts, and collaboration feedback as Markdown
-- Support both user-level and project-level memories
-- Review candidate memories before making them active
-- Observe local Claude Code / Codex sessions as they run, wait, and complete
-- Preview terminal Claude Code / Codex sessions from local history (read-only), without taking them over
-
-## Reliability Foundations
-
-Loom’s Agent capabilities are supported by a layered testing and validation harness covering context graphs, budget calculation, compaction, tool approvals, MCP, persistence, IPC, and renderer interactions.
-
-- API keys, tool execution, and file access stay in the Electron main process
-- The renderer is responsible for views and event subscriptions
-- Tool arguments use structured contracts instead of concatenated shell strings
-- Original long-session messages are stored in an append-only transcript
-- Permissions, out-of-scope access, network access, and destructive operations can be approved separately
-
-## Install and Run
-
-### Download
-
-Release packages will be available on GitHub Releases:
-
-**[Download the latest release](https://github.com/onenameneo/Loom/releases)**
-
-The current version is `v0.1.0` preview. Release packages are currently unsigned, so macOS and Windows may show a security warning on first launch.
-
-### Run from Source
-
-On macOS, running this version requires macOS 13 or later.
+The build environment uses Node.js 22 and pnpm 11. On macOS, Loom requires macOS 13 or later. After launch, add a provider, model, and authentication details in Settings.
 
 ```bash
 pnpm install
 pnpm dev
 ```
 
-After launch, add a Provider, model, and authentication details in Settings.
-
 Common commands:
 
 ```bash
-pnpm build       # Build the application code
-pnpm typecheck   # Run strict type checking
+pnpm typecheck   # Type-check the application
 pnpm test        # Run tests
+pnpm build       # Build the application code
 pnpm dist:mac    # Build a macOS package
 pnpm dist:win    # Build a Windows package
 pnpm dist:linux  # Build a Linux package
 ```
 
-Local build artifacts are written to `dist/`. For a release, push a Git tag such as `v0.1.0`; GitHub Actions will build platform artifacts and create a Draft Release automatically.
+Local installer artifacts are written to `dist/`. To regenerate both README screenshots, run `pnpm screenshots` in a desktop session. It uses fictional data in an isolated Loom profile; no account or model API key is needed.
 
-## Tech Stack
+### MCP configuration
 
-Electron · React · TypeScript · React Flow · pi-mono · SQLite · Monaco Editor · MCP
+- Global configuration lives at `~/.loom/mcp.json`. Registered projects can use `<project-root>/.loom/mcp.json` in the active project context. The file is created on the first project-scoped save.
+- A project entry with the same ID shadows that global server without inheriting its transport, environment, or credential references. Global denials, stricter approval rules, and the global disabled state still apply.
+- Local stdio servers require consent per scope, stored in user-local state. Use environment variables, Loom Secret, or OAuth references instead of putting raw tokens in configuration files.
 
-## Project Structure
+## Versioning and releases
 
-```text
-src/main/       Electron main process, Agent runtime, tools, MCP, memory, and persistence
-src/preload/    Secure contextBridge API
-src/renderer/   React UI, conversations, canvas, workspace, and settings
-prototype/      Canvas visual prototype
-```
+Loom is in `0.x` preview. `0.1.0` is the first release baseline: fixes go into `0.1.x`, and the next batch of user-visible features or compatibility changes goes into `0.2.0`. Document local data migrations and rollback limits in the corresponding release notes.
 
-## Related Project
+To try a macOS ARM64 package without publishing a release, run **Build** from GitHub Actions or push a branch under `build-preview/`. Download the DMG from the run’s Artifacts section; no tag is needed.
 
-[Loom Chat](https://github.com/onenameneo/dsh-plugin-loom-chat) is a DSH Web client plugin that turns linear sessions into a pannable, zoomable canvas for parallel exploration. It is a lightweight way to experience Loom-style branching inside DSH, with independent history, drafts, and runtime state for each branch.
+Set the version in the root `package.json`, merge to `main`, and push a matching tag (for example, `v0.1.0`). GitHub Actions builds the packages into a draft release. Verify that the expected artifacts are present and that the app installs and launches before publishing the draft. Never move a published tag; ship fixes in a new version.
 
-## Project Status
+## Tech stack and related projects
 
-Loom is currently in the `0.1.0` preview stage. Core conversations, project sessions, branching canvas, context management, Agent tools, MCP, long-term memory, and local Agent activity are integrated; UI details, cross-platform distribution, and broader Provider support are still being refined.
+Electron · React · React Flow · TypeScript · pi-mono · SQLite · Monaco Editor · MCP
+
+- `src/main/`: Electron main process, agent runtime, tools, MCP, memory, and persistence.
+- `src/preload/`: the IPC bridge between the main process and the UI.
+- `src/renderer/`: conversations, canvas, workstation, and settings.
+- [BLUEPRINT.md](BLUEPRINT.md): product direction, architecture, and roadmap (in Chinese).
+- [Loom Chat](https://github.com/onenameneo/dsh-plugin-loom-chat): a branching canvas for the DSH web client, with independent history, drafts, and runtime state for each branch.

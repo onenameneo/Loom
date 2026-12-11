@@ -6,6 +6,12 @@
   "build": {
     "appId": "com.neoland.loom",
     "productName": "Loom",
+    "files": [
+      "out/main/**",
+      "out/preload/**",
+      "out/renderer/**",
+      "package.json"
+    ],
     "directories": {
       "buildResources": "build"
     },
@@ -29,12 +35,13 @@
     "predev": "pnpm run prepare:electron",
     "dev": "ELECTRON_RUN_AS_NODE= electron-vite dev",
     "build": "electron-vite build",
+    "screenshots": "pnpm run prepare:electron && pnpm run build && vite build --ssr scripts/screenshots.ts --outDir node_modules/.cache/loom-screenshots && node node_modules/.cache/loom-screenshots/screenshots.mjs",
     "pack": "electron-vite build && electron-builder --dir",
     "dist": "electron-vite build && electron-builder",
     "dist:mac": "electron-vite build && electron-builder --mac",
     "dist:win": "electron-vite build && electron-builder --win",
     "dist:linux": "electron-vite build && electron-builder --linux",
-    "postinstall": "electron-rebuild -f -v 45.2.1 -w better-sqlite3",
+    "postinstall": "electron-rebuild -f -w better-sqlite3",
     "prestart": "pnpm run prepare:electron",
     "start": "ELECTRON_RUN_AS_NODE= electron-vite preview",
     "test": "ELECTRON_RUN_AS_NODE=1 electron ./node_modules/vitest/vitest.mjs run",
