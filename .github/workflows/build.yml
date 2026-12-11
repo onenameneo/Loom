@@ -39,11 +39,15 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run prepare:electron
 
-      - name: Type-check, test, and build
+      - name: Type-check and test
         run: |
           pnpm typecheck
           pnpm test
-          pnpm build
+
+      - name: Build application
+        run: pnpm build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
 
       - name: Package preview DMG
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/build-preview/')
