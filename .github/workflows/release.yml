@@ -20,12 +20,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-15
             platform: mac
+            builder_args: --mac
           - os: windows-latest
             platform: win
+            builder_args: --win
           - os: ubuntu-latest
             platform: linux
+            builder_args: --linux AppImage
 
     steps:
       - name: Check out source
@@ -49,7 +52,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build and publish unsigned artifacts
-        run: pnpm run build && pnpm exec electron-builder --${{ matrix.platform }} --publish always
+        run: pnpm run build && pnpm exec electron-builder ${{ matrix.builder_args }} --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
