@@ -380,6 +380,9 @@
 .m__artifact:hover {
   background: var(--surface-2);
 }
+.m__artifact[hidden] {
+  display: none;
+}
 .m__artifact-main {
   flex: 1 1 auto;
   display: inline-flex;

@@ -326,6 +326,7 @@ describe("Message file references", () => {
     const { container } = render(<Message role="assistant" text="已完成文件生成。" artifacts={artifacts} />);
 
     expect(container.querySelectorAll(".m__artifact:not([hidden])")).toHaveLength(5);
+    expect(messageStyles).toMatch(/\.m__artifact\[hidden\]\s*\{[^}]*display:\s*none;/);
     const toggle = screen.getByRole("button", { name: "Expand generated files" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
