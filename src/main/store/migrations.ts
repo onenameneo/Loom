@@ -1,8 +1,9 @@
 import type Database from "better-sqlite3";
 
-export const DB_SCHEMA_VERSION = 11;
+export const DB_SCHEMA_VERSION = 12;
 
 const CANONICAL_TABLES = [
+  "queue_entries", "message_queues",
   "settings",
   "projects",
   "sessions",
@@ -157,6 +158,21 @@ function createCanonicalSchema(db: Database.Database): void {
       created_at INTEGER NOT NULL,
       last_seen_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS message_queues(
+      target TEXT PRIMARY KEY,
+      state TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS queue_entries(
+      target TEXT NOT NULL REFERENCES message_queues(target) ON DELETE CASCADE,
+      id TEXT NOT NULL,
+      payload TEXT,
+      PRIMARY KEY(target,id)
+    );
+    CREATE TRIGGER IF NOT EXISTS delete_node_queue AFTER DELETE ON nodes
+      BEGIN DELETE FROM message_queues WHERE target = 'node:' || OLD.id; END;
+    CREATE TRIGGER IF NOT EXISTS delete_external_queue AFTER DELETE ON external_agent_sessions
+      BEGIN DELETE FROM message_queues WHERE target = 'external:' || OLD.id; END;
 
     CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id, "order");
     CREATE INDEX IF NOT EXISTS idx_nodes_project_session ON nodes(project_id, session_id);

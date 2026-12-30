@@ -1,3 +1,4 @@
+import { useMessageQueue } from "../composer/useMessageQueue";
 import { Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Handle, NodeResizeControl, Position, type ResizeParams } from "@xyflow/react";
 import { Check, ChevronDown, MessageSquareText, Pencil, Trash2 } from "lucide-react";
@@ -95,6 +96,8 @@ const NODE_COLORS = ["gray", "red", "orange", "yellow", "green", "blue", "purple
 export const ChatThreadNode = memo(function ChatThreadNode(props: any) {
   const { t } = useI18n();
   const { id, data } = props;
+  const queue = useMessageQueue(`node:${id}`);
+  const pending = queue?.items.length;
   const branch = useContext(BranchContext);
   const cardRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -116,6 +119,7 @@ export const ChatThreadNode = memo(function ChatThreadNode(props: any) {
   const [stopPending, setStopPending] = useState(false);
   const liveTurn = useWorkspaceStore((state) => selectNodeLiveTurn(state, id));
   const isBusy = busy || Boolean(liveTurn);
+  const canStartTurn = !isBusy && !queue?.active && !queue?.paused && !queue?.items.length;
   const todoPlan = useWorkspaceStore((state) => selectNodeTodoPlan(state, id));
   const hydrateTodoPlan = useWorkspaceStore((state) => state.hydrateTodoPlan);
   const [thinking, setThinking] = useState(false);
@@ -638,16 +642,16 @@ export const ChatThreadNode = memo(function ChatThreadNode(props: any) {
       availableArtifacts={nodeArtifacts}
       selectionNotes={message.selectionNotes}
       researchChoice={message.researchChoice}
-      choiceNodeId={!isBusy ? id : undefined}
+      choiceNodeId={canStartTurn ? id : undefined}
       onOpenChild={data.onOpenChild}
-      onFollowUpSubmit={!isBusy ? handleOpenUiSubmit : undefined}
+      onFollowUpSubmit={canStartTurn ? handleOpenUiSubmit : undefined}
       showActions={!process}
       density="compact"
       streaming={!process && message.role === "assistant" && streaming && message.id === msgs[msgs.length - 1]?.id}
       meta={message.role === "assistant" ? metaFor(message) : undefined}
       checkpoint={message.checkpoint}
-      canRegenerate={message.role === "assistant" && message.id === msgs[msgs.length - 1]?.id && !isBusy}
-      canEdit={message.role === "user" && !isBusy}
+      canRegenerate={message.role === "assistant" && message.id === msgs[msgs.length - 1]?.id && canStartTurn}
+      canEdit={message.role === "user" && canStartTurn}
       sourceSeq={message.seq}
       messageSeq={message.seq}
       questionNumber={questionNumbers.get(message.id)}
@@ -778,6 +782,7 @@ export const ChatThreadNode = memo(function ChatThreadNode(props: any) {
             </div>
           )}
           <div className="head-meta">
+            {!!pending && <span className="composer-queue__count" title={t("queue.count",{count:pending})}>{pending}</span>}
             {nodeModel && <span className="model" title={nodeModel}>{nodeModel}</span>}
             {data.delegation && <span className="tokens" title="Persistent delegated research branch">research branch{data.delegationStatus === "undelivered" ? " · undelivered" : ""}</span>}
             {skillCount > 0 && <span className="tokens" title={t("node.activeSkills")}>skills {skillCount}</span>}
@@ -927,6 +932,8 @@ export const ChatThreadNode = memo(function ChatThreadNode(props: any) {
 
       <div className="card__foot nodrag" ref={footRef}>
         <Composer
+          waiting={Boolean(awaitingApproval)}
+          compactQueue
           nodeId={id}
           value={input}
           onChange={setInput}
@@ -963,7 +970,7 @@ export const ChatThreadNode = memo(function ChatThreadNode(props: any) {
             </>
           )}
           activeSkills={draftSkills}
-          canRegenerate={msgs.some((m) => m.role === "user") && !isBusy}
+          canRegenerate={msgs.some((m) => m.role === "user") && canStartTurn}
           model={nodeModel}
           thinkingLevel={thinkingLevel}
           onSubmit={submit}

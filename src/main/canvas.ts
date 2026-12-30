@@ -42,8 +42,14 @@ import { assertRendererSender } from "./fileIpcAuthorization";
 
 export type { Seed };
 
-export function registerCanvas(opts: { getWin: () => BrowserWindow | null; store: Store; userDataDir?: string; homeDir?: string; memory?: MemoryRuntimePort; getLocale?: () => "zh-CN" | "en"; fileArtifacts?: FileArtifactRegistry }) {
+export function registerCanvas(opts: { observeTurn?: (nodeId:string, turn: Promise<{ok:boolean}>)=>void; stopQueue?: (nodeId: string) => void; queueBusy?: (nodeId: string) => boolean; getWin: () => BrowserWindow | null; store: Store; userDataDir?: string; homeDir?: string; memory?: MemoryRuntimePort; getLocale?: () => "zh-CN" | "en"; fileArtifacts?: FileArtifactRegistry }) {
   const { getWin, store } = opts;
+  function manualTurn<T extends {ok:boolean}>(nodeId:string, run:()=>Promise<T>) {
+    if (opts.queueBusy?.(nodeId)) return { ok: false, reason: "node_busy" };
+    const result = run();
+    opts.observeTurn?.(nodeId, result);
+    return result;
+  }
 
   const events = createIpcEventSink(getWin);
   const clock = systemClock;
@@ -183,7 +189,7 @@ export function registerCanvas(opts: { getWin: () => BrowserWindow | null; store
     const { nodeId, sourceId, optionId } = arg as Record<string, unknown>;
     const validId = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= 256;
     if (!validId(nodeId) || !validId(sourceId) || !validId(optionId)) return { ok: false, reason: "invalid_choice" };
-    return runtime.selectResearchChoice(nodeId, sourceId, optionId);
+    return manualTurn(nodeId, () => runtime.selectResearchChoice(nodeId, sourceId, optionId));
   });
   ipcMain.handle("node:create-research-branch", (event, arg: unknown) => {
     assertRendererSender(event, getWin());
@@ -194,13 +200,13 @@ export function registerCanvas(opts: { getWin: () => BrowserWindow | null; store
     return runtime.createResearchBranch(nodeId, sourceId, optionId);
   });
   ipcMain.handle("node:send", (_e, arg: { nodeId: string; text: string; images?: { data: string; mimeType: string }[]; skillIds?: string[]; mentions?: FileMentionRef[]; selectionNotes?: SelectionContextNote[] }) =>
-    runtime.send(arg),
+    manualTurn(arg.nodeId, () => runtime.send(arg)),
   );
   ipcMain.handle("node:fileCandidates", (_e, arg: { nodeId: string; query?: string }) => runtime.fileCandidates(arg));
-  ipcMain.handle("node:abort", (_e, nodeId: string) => runtime.abort(nodeId));
-  ipcMain.handle("node:compact", (_e, nodeId: string) => runtime.compact(nodeId));
-  ipcMain.handle("node:regenerate", (_e, nodeId: string) => runtime.regenerate(nodeId));
-  ipcMain.handle("node:editResend", (_e, arg: { nodeId: string; seq: number; text: string }) => runtime.editResend(arg));
+  ipcMain.handle("node:abort", (_e, nodeId: string) => { opts.stopQueue?.(nodeId); return runtime.abort(nodeId); });
+  ipcMain.handle("node:compact", (_e, nodeId: string) => manualTurn(nodeId, () => runtime.compact(nodeId)));
+  ipcMain.handle("node:regenerate", (_e, nodeId: string) => manualTurn(nodeId, () => runtime.regenerate(nodeId)));
+  ipcMain.handle("node:editResend", (_e, arg: { nodeId: string; seq: number; text: string }) => manualTurn(arg.nodeId, () => runtime.editResend(arg)));
   ipcMain.handle("node:setSystemPrompt", (_e, arg: { nodeId: string; text: string }) => runtime.setSystemPrompt(arg));
   ipcMain.handle("node:update", (_e, arg: { nodeId: string; title?: string; color?: string }) => runtime.update(arg));
   ipcMain.handle("node:updateLayout", (_e, arg: { nodeId: string; layout: NodeLayout }) => runtime.updateLayout(arg));
@@ -216,7 +222,7 @@ export function registerCanvas(opts: { getWin: () => BrowserWindow | null; store
   ipcMain.handle("node:models", () => runtime.models());
   ipcMain.handle("node:setModel", (_e, arg: { nodeId: string; model: StoredModelSelection }) => runtime.setModel(arg));
   ipcMain.handle("node:setThinkingLevel", (_e, arg: { nodeId: string; thinkingLevel: ThinkingLevel }) => runtime.setThinkingLevel(arg));
-  ipcMain.handle("node:reset", (_e, nodeId: string) => runtime.reset(nodeId));
+  ipcMain.handle("node:reset", (_e, nodeId: string) => opts.queueBusy?.(nodeId) ? { ok: false, reason: "node_busy" } : runtime.reset(nodeId));
   ipcMain.handle("node:skills", (_e, nodeId: string) => runtime.listSkills(nodeId));
   ipcMain.handle("node:enableSkill", (_e, arg: { nodeId: string; skillId: string }) => runtime.enableSkill(arg));
   ipcMain.handle("node:disableSkill", (_e, arg: { nodeId: string; skillId: string }) => runtime.disableSkill(arg));
@@ -227,6 +233,8 @@ export function registerCanvas(opts: { getWin: () => BrowserWindow | null; store
 
   /** 设置变更（模型/baseUrl/key）→ 丢弃所有引擎，下次发送按新配置重建。 */
   return {
+    sendQueued: runtime.sendQueued,
+    steer: runtime.steer,
     invalidate: () => runtime.invalidate(),
     disposeSession: (sessionId: string) => runtime.disposeSession(sessionId),
     disposeProject: (projectId: string) => runtime.disposeProject(projectId),

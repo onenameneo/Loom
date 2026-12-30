@@ -17,6 +17,7 @@ export interface ExternalAgentRuntime {
 export function registerExternalAgents(opts: {
   getWin: () => BrowserWindow | null;
   store: Store;
+  stopQueue?: (sessionId: string) => boolean;
 }): ExternalAgentRuntime {
   const { getWin, store } = opts;
   let registry!: ExternalAgentRegistry;
@@ -159,7 +160,7 @@ export function registerExternalAgents(opts: {
   ipcMain.handle("externalAgent:cancel", async (_event, arg: { sessionId?: string }) => {
     if (!arg?.sessionId) return fail(new Error("未知会话。"));
     try {
-      await registry.cancel(arg.sessionId);
+      if (!opts.stopQueue?.(arg.sessionId)) await registry.cancel(arg.sessionId);
       return { ok: true };
     } catch (error) {
       return fail(error);
@@ -198,6 +199,7 @@ export function registerExternalAgents(opts: {
   ipcMain.handle("externalAgent:stop", async (_event, arg: { sessionId?: string }) => {
     if (!arg?.sessionId) return fail(new Error("未知会话。"));
     try {
+      opts.stopQueue?.(arg.sessionId);
       await registry.stop(arg.sessionId);
       return { ok: true };
     } catch (error) {

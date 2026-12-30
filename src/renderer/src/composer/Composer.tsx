@@ -1,3 +1,7 @@
+import { DropdownMenu } from "radix-ui";
+import { QueueMenu, QueuePanel } from "./QueuePanel";
+import { useMessageQueue } from "./useMessageQueue";
+import type { QueueAction, QueueInput, QueueResponse, QueueTarget } from "../../../common/messageQueue";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type ClipboardEvent } from "react";
 import { BookOpen, FileText, Folder, FolderOpen, Maximize2, Square, X } from "lucide-react";
 import { Popover } from "radix-ui";
@@ -36,19 +40,19 @@ function defaultThinkingLevel(model: ModelListItem): ThinkingLevel {
 
 export function Composer({
   nodeId,
-  value,
-  onChange,
+  value: draftValue,
+  onChange: draftOnChange,
   images: controlledImages,
   onImagesChange,
-  onImagesSelected,
-  busy,
+  onImagesSelected: draftOnImagesSelected,
+  busy: draftBusy,
   stopPending = false,
   placeholder,
   canRegenerate,
-  model,
-  thinkingLevel,
+  model: draftModel,
+  thinkingLevel: draftThinkingLevel,
   telemetryLine,
-  activeSkills,
+  activeSkills: draftActiveSkills,
   externalModelOptions,
   showModelSwitcher = true,
   allowImages = true,
@@ -66,18 +70,22 @@ export function Composer({
   onOpenPersona,
   onClearNode,
   onRegenerate,
-  onSetModel,
-  onSetThinkingLevel = () => {},
+  onSetModel: draftOnSetModel,
+  onSetThinkingLevel: changeThinking = () => {},
   onCompact,
-  onEnableSkill,
-  onDisableSkill,
+  onEnableSkill: draftOnEnableSkill,
+  onDisableSkill: draftOnDisableSkill,
   budgetRefreshKey,
-  selectionNotes = [],
-  onSelectionNotesChange = () => {},
+  selectionNotes: draftNotes = [],
+  onSelectionNotesChange: changeNotes = () => {},
   mode = "canvas",
+  compactQueue = false,
+  waiting = false,
 }: {
   nodeId: string;
   mode?: "canvas" | "external";
+  compactQueue?: boolean;
+  waiting?: boolean;
   value: string;
   onChange: (value: string) => void;
   images?: ComposerImage[];
@@ -120,7 +128,40 @@ export function Composer({
   const { t } = useI18n();
   const external = mode === "external";
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const pastedDraft = usePastedDraft(nodeId, value, onChange);
+  const api = window.api?.queue;
+  const target: QueueTarget = external ? (nodeId as QueueTarget) : `node:${nodeId}`;
+  const queue = useMessageQueue(target);
+  const busy = draftBusy || !!queue?.active;
+  const queued = busy || !!queue?.paused || !!queue?.items.length;
+  const canSteer = !external && !!queue?.active && !queue.steering;
+  const [edit, setEdit] = useState<{ target: QueueTarget; id: string; input: QueueInput }>();
+  const editing = edit?.target === target ? edit : undefined;
+  const updateEdit = useCallback(
+    (patch: Partial<QueueInput>) => setEdit((e) => (e ? { ...e, input: { ...e.input, ...patch } } : e)),
+    [],
+  );
+  const value = editing?.input.text ?? draftValue;
+  const onChange = editing ? (text: string) => updateEdit({ text }) : draftOnChange;
+  const selectionNotes = editing?.input.selectionNotes ?? draftNotes;
+  const onSelectionNotesChange = editing
+    ? (notes: SelectionContextNote[]) => updateEdit({ selectionNotes: notes })
+    : changeNotes;
+  const model = editing?.input.model ?? draftModel;
+  const thinkingLevel = (editing?.input.thinkingLevel as ThinkingLevel | undefined) ?? draftThinkingLevel;
+  const onSetModel = editing ? (next: string) => updateEdit({ model: next }) : draftOnSetModel;
+  const onSetThinkingLevel = editing ? (level: ThinkingLevel) => updateEdit({ thinkingLevel: level }) : changeThinking;
+  const onImagesSelected = editing ? undefined : draftOnImagesSelected;
+  const activeSkills = editing
+    ? editing.input.skillIds.map((id) => ({ id, name: id, sourcePath: id, hash: "" }))
+    : draftActiveSkills;
+  const onEnableSkill = editing
+    ? (id: string) => updateEdit({ skillIds: [...new Set([...editing.input.skillIds, id])] })
+    : draftOnEnableSkill;
+  const onDisableSkill = editing
+    ? (id: string) => updateEdit({ skillIds: editing.input.skillIds.filter((s) => s !== id) })
+    : draftOnDisableSkill;
+
+  const pastedDraft = usePastedDraft(editing ? nodeId + ":queued:" + editing.id : nodeId, value, onChange);
   const visibleValue = pastedDraft.draft.text;
   const [inputOverflows, setInputOverflows] = useState(false);
   useLayoutEffect(() => {
@@ -147,7 +188,12 @@ export function Composer({
   const [slashOpen, setSlashOpen] = useState(false);
   const [slashHintDismissed, setSlashHintDismissed] = useState(isSlashHintDismissed);
   const [commandError, setCommandError] = useState<string | null>(null);
-  const [mentions, setMentions] = useState<FileMentionRef[]>([]);
+  const [draftMentions, setDraftMentions] = useState<FileMentionRef[]>([]);
+  const mentions = editing?.input.mentions ?? draftMentions;
+  const setMentions: typeof setDraftMentions = editing
+    ? (next) => updateEdit({ mentions: typeof next === "function" ? next(mentions) : next })
+    : setDraftMentions;
+
   const [cursorPosition, setCursorPosition] = useState(value.length);
   const [fileCandidates, setFileCandidates] = useState<FileCandidate[]>([]);
   const [fileCandidatesLoading, setFileCandidatesLoading] = useState(false);
@@ -156,9 +202,10 @@ export function Composer({
   const [fileCandidateActive, setFileCandidateActive] = useState(0);
   const [fileMentionDismissed, setFileMentionDismissed] = useState(false);
   const [internalImages, setInternalImages] = useState<ComposerImage[]>([]);
-  const images = controlledImages ?? internalImages;
+  const images = editing?.input.images ?? controlledImages ?? internalImages;
   function setImages(next: ComposerImage[] | ((current: ComposerImage[]) => ComposerImage[])) {
-    if (onImagesChange) onImagesChange(next);
+    if (editing) updateEdit({images:typeof next==="function"?next(images):next});
+    else if (onImagesChange) onImagesChange(next);
     else setInternalImages(next);
   }
   const [canvasModelOptions, setCanvasModelOptions] = useState<ModelListItem[]>([]);
@@ -167,7 +214,7 @@ export function Composer({
   const fileMentionListId = useId();
   const [isComposing, setIsComposing] = useState(false);
   const fileMentionTrigger = useMemo(() => findFileMentionTrigger(visibleValue, cursorPosition), [cursorPosition, visibleValue]);
-  const fileMentionOpen = Boolean(fileMentionTrigger && !fileMentionDismissed && !busy && !slashOpen && !isComposing && !external);
+  const fileMentionOpen = Boolean(fileMentionTrigger && !fileMentionDismissed && (!busy || api) && !slashOpen && !isComposing && !external);
   const fileCandidateGroups = useMemo(() => {
     const roots = new Map<string, { root: string; rootName: string; directories: Map<string, FileCandidate[]> }>();
     for (const candidate of fileCandidates) {
@@ -214,19 +261,20 @@ export function Composer({
     fileRef.current?.click();
   }, []);
 
+  const restricted = useCallback(()=>setCommandError(t("queue.restricted")), [t]);
   const ctx = useMemo<CmdCtx>(
     () => ({
       nodeId,
       attachImage,
       openPersona: onOpenPersona,
-      clearNode: onClearNode,
-      regenerate: onRegenerate,
+      clearNode: queued ? restricted : onClearNode,
+      regenerate: queued ? restricted : onRegenerate,
       setModel: onSetModel,
-      compact: onCompact,
+      compact: queued ? restricted : onCompact,
       enableSkill: onEnableSkill,
       getState: () => ({ canRegenerate }),
     }),
-    [attachImage, canRegenerate, nodeId, onClearNode, onCompact, onEnableSkill, onOpenPersona, onRegenerate, onSetModel],
+    [queued, restricted, attachImage, canRegenerate, nodeId, onClearNode, onCompact, onEnableSkill, onOpenPersona, onRegenerate, onSetModel],
   );
 
   useEffect(() => {
@@ -245,7 +293,7 @@ export function Composer({
   useEffect(() => {
     if (slashOpen) dismissSlashHint();
   }, [slashOpen]);
-  const showSlashHint = !slashHintDismissed && !value && !busy;
+  const showSlashHint = !slashHintDismissed && !value && !queued;
 
   useEffect(() => {
     if (external) return;
@@ -300,7 +348,7 @@ export function Composer({
           onImagesSelected(files);
           return;
         }
-        if (external) return;
+        if (external && !editing) return;
       }
       if (files.length === 0) {
         const text = event.clipboardData.getData("text/plain");
@@ -365,13 +413,111 @@ export function Composer({
   );
 
   useEffect(() => {
-    if (currentModel && thinkingLevel === undefined && defaultLevel !== "off") onSetThinkingLevel(defaultLevel);
-  }, [currentModel, defaultLevel, onSetThinkingLevel, thinkingLevel]);
+    if (!editing && currentModel && thinkingLevel === undefined && defaultLevel !== "off") onSetThinkingLevel(defaultLevel);
+  }, [currentModel, defaultLevel, editing, onSetThinkingLevel, thinkingLevel]);
 
-  function submit() {
+  const inFlight = useRef(false);
+  const currentTarget = useRef(target);
+  currentTarget.current = target;
+  const currentInput: QueueInput = {
+    text: value.trim(),
+    images,
+    mentions,
+    selectionNotes,
+    skillIds: activeSkills?.map((s) => s.id) ?? [],
+    model,
+    thinkingLevel,
+  };
+  const latest = useRef(currentInput);
+  latest.current = currentInput;
+  const retry = useRef<{ id: string; input: QueueInput; target: QueueTarget }>();
+  const editOwner = useRef<string>();
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(
+    () => () => {
+      if (editOwner.current) void api?.change({ target, version: 0, op: "cancelEdit", id: editOwner.current });
+      editOwner.current = undefined;
+    },
+    [api, target],
+  );
+  async function send(action: QueueAction): Promise<QueueResponse> {
+    if (!api) return { ok: false, reason: "unavailable" };
+    setCommandError(null);
+    const result = await api
+      .change({ ...action, target, version: queue?.version ?? 0 })
+      .catch(() => ({ ok: false, reason: "storage" }) as const);
+    if (!result.ok && mounted.current && target === currentTarget.current) setCommandError(t(`queue.${result.reason}`));
+    return result;
+  }
+  async function startEdit(id: string) {
+    const result = await send({ op: "edit", id });
+    if (!result.ok || !result.input) return;
+    if (!mounted.current || currentTarget.current !== target) {
+      void api?.change({ op: "cancelEdit", id, target, version: 0 });
+      return;
+    }
+    editOwner.current = id;
+    setEdit({ target, id, input: result.input });
+    textareaRef.current?.focus({ preventScroll: true });
+  }
+  async function cancelEdit() {
+    if (editing && (await send({ op: "cancelEdit", id: editing.id })).ok) {
+      editOwner.current = undefined;
+      setEdit(undefined);
+    }
+  }
+  async function queueSubmit(steer: boolean) {
+    if (inFlight.current) return;
+    if (steer && !canSteer) {
+      setCommandError(t("queue.unavailable"));
+      return;
+    }
+    inFlight.current = true;
+    try {
+      const input = currentInput;
+      const previous = retry.current;
+      const id =
+        previous?.target === target && JSON.stringify(previous.input) === JSON.stringify(input)
+          ? previous.id
+          : crypto.randomUUID();
+      const result = await send(
+        editing ? { op: "save", id: editing.id, input } : { op: steer ? "steer" : "enqueue", id, input },
+      );
+      if (target !== currentTarget.current) return;
+      if (!result.ok) {
+        if (result.reason === "storage") retry.current = { id, input, target };
+        return;
+      }
+      retry.current = undefined;
+      if (editing) {
+        editOwner.current = undefined;
+        setEdit(undefined);
+        return;
+      }
+      const now = latest.current;
+      if (now.text === input.text) onChange("");
+      if (now.images === input.images) setImages([]);
+      if (now.mentions === input.mentions) setMentions([]);
+      if (now.selectionNotes === input.selectionNotes) onSelectionNotesChange([]);
+      for (const skill of input.skillIds) onDisableSkill?.(skill);
+      setSlashOpen(false);
+    } finally {
+      inFlight.current = false;
+    }
+  }
+
+  function submit(steer=false) {
     const text = value.trim();
     if (external && !text && images.length === 0) return;
-    if (busy || (!text && images.length === 0 && mentions.length === 0 && selectionNotes.length === 0)) return;
+    if (!text && images.length === 0 && mentions.length === 0 && selectionNotes.length === 0) return;
+    if (api) { void queueSubmit(steer); return; }
+    if (busy) return;
     const submittedImages = images;
     const submittedMentions = mentions;
     const submittedSelectionNotes = selectionNotes;
@@ -400,7 +546,7 @@ export function Composer({
     }
   }
 
-  const sendDisabled = !busy && !value.trim() && images.length === 0 && mentions.length === 0 && selectionNotes.length === 0;
+  const empty = !value.trim() && images.length === 0 && mentions.length === 0 && selectionNotes.length === 0;
 
   function selectFileCandidate(candidate: FileCandidate) {
     if (!fileMentionTrigger) return;
@@ -458,6 +604,7 @@ export function Composer({
     <div className={`composer-wrap nodrag flex w-full flex-col gap-loom-1 box-border${external ? " composer-wrap--external" : ""}`}>
       {topAccessory}
       <div className="composer-box relative flex w-full flex-col gap-loom-1 box-border rounded-loom-lg border border-loom-border bg-loom-surface px-3 py-loom-1 shadow-loom-composer focus-within:border-loom-accent focus-within:shadow-[0_0_0_1px_var(--accent-soft),var(--shadow-composer)]">
+        {queue && <QueuePanel key={target} q={queue} compact={compactQueue} waiting={waiting} send={send} edit={startEdit} editing={editing?.id} cancel={cancelEdit} canSteer={canSteer}/>}
         {!external && <SlashPalette
           ref={slashRef}
           value={slashOpen ? visibleValue : ""}
@@ -498,7 +645,7 @@ export function Composer({
             ))}
           </div>
         )}
-        <PastedTextCards fragments={pastedDraft.draft.fragments} disabled={busy} onEdit={openEditor} onRemove={pastedDraft.removeFragment} />
+        <PastedTextCards fragments={pastedDraft.draft.fragments} disabled={busy && !api} onEdit={openEditor} onRemove={pastedDraft.removeFragment} />
         {images.length > 0 && (
           <div className="composer-images">
             {images.map((image, index) => (
@@ -547,9 +694,9 @@ export function Composer({
                 ref={textareaRef}
                 className="ask"
                 rows={1}
-                placeholder={placeholder}
+                placeholder={api && queued ? t("queue.hint") : placeholder}
                 value={visibleValue}
-                disabled={busy}
+                disabled={busy && !api}
                 role="combobox"
                 aria-autocomplete="list"
                 aria-controls={fileMentionListId}
@@ -589,9 +736,15 @@ export function Composer({
                     slashRef.current?.handleKeyDown(event);
                     return;
                   }
+                  if (editing && event.key === "Escape") {
+                    event.preventDefault(); event.stopPropagation(); void cancelEdit(); return;
+                  }
+                  if (!editing && empty && event.key === "ArrowUp" && queue?.items.length) {
+                    event.preventDefault(); void startEdit(queue.items.at(-1)!.id); return;
+                  }
                   if (event.key === "Enter" && !event.shiftKey) {
                     event.preventDefault();
-                    submit();
+                    if (!event.repeat) submit(busy && (event.metaKey || event.ctrlKey));
                   }
                 }}
               />
@@ -671,11 +824,11 @@ export function Composer({
         {(inputOverflows || visibleValue.includes("\n") || pastedDraft.draft.fragments.length > 0) && (
           <div className="composer-draft-tools">
             <span>{t("composer.characterCount", { count: value.length.toLocaleString() })}</span>
-            <button type="button" disabled={busy} onClick={() => openEditor("draft")}><Maximize2 size={13} aria-hidden="true" />{t("composer.expandEditor")}</button>
+            <button type="button" disabled={busy && !api} onClick={() => openEditor("draft")}><Maximize2 size={13} aria-hidden="true" />{t("composer.expandEditor")}</button>
           </div>
         )}
         <TextEditorDialog
-          open={editorOpen && !busy}
+          open={editorOpen && (!busy || !!api)}
           onOpenChange={setEditorOpen}
           title={editingFragment ? t("composer.editFragment", { number: pastedDraft.draft.fragments.indexOf(editingFragment) + 1 }) : t("composer.expandEditor")}
           value={editingFragment ? editingFragment.text : visibleValue}
@@ -687,7 +840,7 @@ export function Composer({
             textareaRef.current?.focus({ preventScroll: true });
             textareaRef.current?.setSelectionRange(editorSelection.current.start, editorSelection.current.end);
           } : undefined}
-          accessory={!editingFragment ? <PastedTextCards fragments={pastedDraft.draft.fragments} disabled={busy} onEdit={openEditor} onRemove={pastedDraft.removeFragment} /> : undefined}
+          accessory={!editingFragment ? <PastedTextCards fragments={pastedDraft.draft.fragments} disabled={busy && !api} onEdit={openEditor} onRemove={pastedDraft.removeFragment} /> : undefined}
         />
         <div className="composer-bar flex min-w-0 items-center gap-loom-2">
           {allowImages && (
@@ -729,21 +882,25 @@ export function Composer({
               onOpen={onOpenModels}
               onRefresh={onRefreshModels}
               footerHint={modelFooterHint}
-              disabled={modelSwitcherDisabled ?? busy}
+              disabled={modelSwitcherDisabled ?? (busy && !api)}
             />
           )}
           {external
             ? reportedContextUsage !== undefined && <ContextBudgetIndicator key={nodeId} reportedUsage={reportedContextUsage} />
             : <ContextBudgetIndicator budget={budget} onCompact={onCompact} compactBusy={busy} />}
-          <button
-            type="button"
-            className={`round-send ${busy ? "is-stop" : ""}`}
-            onClick={busy ? onStop : submit}
-            disabled={sendDisabled || stopPending}
-            title={busy ? t("common.stop") : t("common.send")}
-          >
-            {busy ? <Square size={12} fill="currentColor" strokeWidth={0} /> : <IconSend />}
-          </button>
+          {canSteer && !editing && !empty && <QueueMenu label={t("queue.more")}>
+            <DropdownMenu.Item onSelect={()=>submit(true)}>{t("queue.steer")} ⌘↵</DropdownMenu.Item>
+          </QueueMenu>}
+          {(!busy || (api && !empty)) && <button
+            type="button" className="round-send" onClick={()=>submit()} disabled={empty}
+            title={t(editing?"queue.save":queued?"queue.send":"common.send")}
+            aria-label={t(editing?"queue.save":queued?"queue.send":"common.send")}>
+            <IconSend />
+          </button>}
+          {busy && <button type="button" className="round-send is-stop" onClick={onStop}
+            disabled={stopPending} aria-label={t("common.stop")} title={t("common.stop")}>
+            <Square size={12} fill="currentColor" strokeWidth={0} />
+          </button>}
         </div>
       </div>
       {telemetryLine}

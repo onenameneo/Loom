@@ -1,3 +1,4 @@
+import { useQueues, subtreeCount } from "../composer/useMessageQueue";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
@@ -187,6 +188,8 @@ function CanvasContent({
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [flashId, setFlashId] = useState<string | null>(null);
   const [deletingNodeId, setDeletingNodeId] = useState<string | null>(null);
+  const queues = useQueues();
+  const pendingDeletion = deletingNodeId ? subtreeCount(queues, deletingNodeId, nodes.map(n => ({ id:n.id, parentId:n.data.parentId as string | undefined }))) : 0;
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [interaction, setInteraction] = useState<CanvasInteraction>({ kind: "idle" });
   const interactionRef = useRef<CanvasInteraction>({ kind: "idle" });
@@ -1006,7 +1009,7 @@ function CanvasContent({
           if (!open) setDeletingNodeId(null);
         }}
         title={t("chat.deleteBranchTitle")}
-        description={t("nav.deleteIrreversible")}
+        description={t("nav.deleteIrreversible") + (pendingDeletion ? " " + t("queue.deleteCount",{count:pendingDeletion}) : "")}
         onConfirm={() => void confirmDeleteNode()}
       />
     </BranchContext.Provider>

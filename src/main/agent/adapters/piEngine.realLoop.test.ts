@@ -73,7 +73,7 @@ interface LlmStartAttributes {
 }
 
 type ScriptedResponse =
-  | { type: "text"; text: string; deltas?: string[] }
+  | { type: "text"; text: string; deltas?: string[]; wait?: Promise<void> }
   | { type: "toolCalls"; calls: Array<{ id: string; name: string; arguments: JsonObject }> };
 
 function createScriptedProvider(responses: ScriptedResponse[]) {
@@ -93,7 +93,8 @@ function createScriptedProvider(responses: ScriptedResponse[]) {
     const scripted = responses[callIndex++] ?? { type: "text", text: "default reply" };
     const stream = createAssistantMessageEventStream();
 
-    queueMicrotask(() => {
+    queueMicrotask(async () => {
+      if (scripted.type === "text" && scripted.wait) await scripted.wait;
       const base: AssistantMessage = {
         role: "assistant",
         content: [],
@@ -728,3 +729,34 @@ describe("piEngine real Pi 1.7.0 loop integration", () => {
 function previewOf(value: string): string {
   return value.length <= 1_200 ? value : `${value.slice(0, 1_200)}...`;
 }
+
+it("delivers a queued prompt and a steer once in the same real pi run", async () => {
+  const store = new SqliteStore(createTempDbPath());
+  const { childNodeId: id } = seedLegacyNode084Fixture(store);
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { session, provider } = createRealHarness({
+    store,
+    responses: [
+      { type: "text", text: "first", wait },
+      { type: "text", text: "corrected" },
+    ],
+  });
+  const input = { text: "queued request", images: [], mentions: [], selectionNotes: [], skillIds: [] };
+  const pending = session.sendQueued(id, input, new AbortController().signal);
+  await vi.waitFor(() => expect(provider.captured).toHaveLength(1));
+  const steering = session.steer(id, { ...input, text: "correction" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  release();
+  expect(await steering).toBe(true);
+  expect(await pending).toMatchObject({ ok: true });
+  expect(provider.captured).toHaveLength(2);
+  for (const text of ["queued request", "correction"]) {
+    expect(store.listMessages(id).filter((m) => m.role === "user" && JSON.stringify(m.content).includes(text))).toHaveLength(
+      1,
+    );
+  }
+  expect(await session.steer(id, input)).toBe(false);
+});

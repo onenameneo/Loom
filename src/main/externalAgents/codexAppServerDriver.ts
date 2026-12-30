@@ -36,6 +36,7 @@ interface CodexSessionState {
   rpc: CodexRpc;
   stderr: string;
   currentTurnId?: string;
+  lastCompletedTurnId?: string;
   pending: Map<string, (value: unknown) => void>;
   disposed: boolean;
 }
@@ -355,8 +356,12 @@ export class CodexAppServerDriver implements AgentProtocolDriver {
       return;
     }
     if (method === "turn/completed") {
-      state.currentTurnId = undefined;
       const turn = params.turn as Json | undefined;
+      if (params.threadId && params.threadId !== state.record.nativeSessionId) return;
+      if (turn?.id && state.currentTurnId && turn.id !== state.currentTurnId) return;
+      if (typeof turn?.id === "string" && state.lastCompletedTurnId === turn.id) return;
+      if (typeof turn?.id === "string") state.lastCompletedTurnId = turn.id;
+      state.currentTurnId = undefined;
       const status = String(turn?.status ?? "completed");
       if (status === "completed") {
         this.emit({ type: "turn_end", sessionId, reason: "completed" });

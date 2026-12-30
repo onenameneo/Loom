@@ -563,3 +563,32 @@ describe("ChatView turn and approval controls", () => {
     await waitFor(() => expect(screen.queryByText("keep this")).toBeNull());
   });
 });
+
+it("queues while busy without putting the waiting user message in history or clearing newer input", async () => {
+  let accept!: () => void;
+  const change = vi.fn(
+    () =>
+      new Promise<{ ok: true }>((resolve) => {
+        accept = () => resolve({ ok: true });
+      }),
+  );
+  window.api.queue = { change, list: async () => [], subscribe: () => () => {} };
+  const { container } = renderChat();
+  act(() => eventHandler?.({ nodeId: "n1", type: "turn", payload: { turnId: "turn", state: "running" } }));
+  const box = container.querySelector("textarea.ask") as HTMLTextAreaElement;
+  expect(box.disabled).toBe(false);
+  fireEvent.change(box, { target: { value: "next request" } });
+  fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+  expect(change).not.toHaveBeenCalled();
+  fireEvent.keyDown(box, { key: "Enter" });
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(change).toHaveBeenCalledOnce();
+  expect(change).toHaveBeenCalledWith(
+    expect.objectContaining({ op: "enqueue", target: "node:n1", input: expect.objectContaining({ text: "next request" }) }),
+  );
+  fireEvent.change(box, { target: { value: "another draft" } });
+  await act(async () => accept());
+  expect(box.value).toBe("another draft");
+  expect(send).not.toHaveBeenCalled();
+  expect(container.querySelector("[data-question-number]")).toBeNull();
+});

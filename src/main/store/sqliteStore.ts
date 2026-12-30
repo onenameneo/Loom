@@ -1,3 +1,4 @@
+import { MessageQueue } from "../messageQueue";
 import { mkdirSync } from "fs";
 import { dirname, join } from "path";
 import Database from "better-sqlite3";
@@ -228,6 +229,10 @@ export class SqliteStore implements Store {
     mkdirSync(dirname(file), { recursive: true });
     this.db = new Database(file);
     migrate(this.db);
+  }
+
+  createQueue(ports: ConstructorParameters<typeof MessageQueue>[1]) {
+    return new MessageQueue(this.db, ports);
   }
 
   getSettings(): Settings {

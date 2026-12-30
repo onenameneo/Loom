@@ -27,6 +27,7 @@ export interface NodeInit {
 
 /** 单个节点的 LLM 引擎句柄——屏蔽 pi.Agent，向 ② 暴露稳定接口。 */
 export interface EngineHandle {
+  steer?(msg: AgentMessage): Promise<boolean>;
   prompt(msg: AgentMessage): Promise<void>;
   continue(): Promise<void>;
   abort(): void;

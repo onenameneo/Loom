@@ -1,3 +1,4 @@
+import { useQueues, useMessageQueue, subtreeCount } from "./composer/useMessageQueue";
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, Folder, FolderOpen, PanelTopClose, Pencil, Pin, Trash2 } from "lucide-react";
 import { useShallow } from "zustand/shallow";
@@ -67,6 +68,7 @@ function SidebarNodeRow({
   actions?: ReactNode;
   root?: boolean;
 }) {
+  const pending = useMessageQueue(`node:${nodeId}`)?.items.length;
   const liveTurn = useWorkspaceStore((state) => state.turnsByNodeId[nodeId]);
   const { t } = useI18n();
   return (
@@ -90,6 +92,7 @@ function SidebarNodeRow({
       >
         <span>{title}</span>
       </button>
+      {!!pending && <span className="composer-queue__count" title={t("queue.count",{count:pending})}>{pending}</span>}
       {actions}
     </div>
   );
@@ -184,6 +187,9 @@ export default function Sidebar({
   const projects = useWorkspaceStore(useShallow(selectProjects));
   const sessionsById = useWorkspaceStore((state) => state.sessionsById);
   const nodesById = useWorkspaceStore((state) => state.nodesById);
+  const queues = useQueues();
+  const pendingFor = (ids: string[]) => ids.reduce((n,id) => n + (queues[`node:${id}`]?.items.length ?? 0), 0);
+  const deletion = (text:string, count:number) => count ? text + " " + t("queue.deleteCount",{count}) : text;
   const sessionIdsByProjectId = useWorkspaceStore((state) => state.sessionIdsByProjectId);
   const nodeIdsBySessionId = useWorkspaceStore((state) => state.nodeIdsBySessionId);
 
@@ -421,6 +427,7 @@ export default function Sidebar({
               const rows = outlineRows((nodeIdsBySessionId[session.id] ?? [])
                 .flatMap((id) => nodesById[id] ? [nodesById[id]] : []));
               const activeNodeId = ctx.activeNodeId;
+              const pending = pendingFor(nodeIdsBySessionId[session.id] ?? []);
               return (
                 <Fragment key={session.id}>
                   <SidebarSessionRow
@@ -430,10 +437,12 @@ export default function Sidebar({
                     onToggle={() => toggleSession(session.id)}
                     onClick={() => toggleSession(session.id)}
                     actions={(
+                      <>
+                      {!!pending && <span className="composer-queue__count" title={t("queue.count",{count:pending})}>{pending}</span>}
                       <span className="session-actions">
                         <Tip label={t("nav.rename")}><button aria-label={`${t("nav.rename")}${displaySessionTitle(session)}`} onClick={() => setRenamingSession(session)}><Pencil size={13} /></button></Tip>
                         <Tip label={t("nav.delete")}><button aria-label={`${t("nav.delete")}${displaySessionTitle(session)}`} onClick={() => setDeletingSession(session)}><Trash2 size={13} /></button></Tip>
-                      </span>
+                      </span></>
                     )}
                   />
                   <div className={`sb-collapse ${sessionExpanded.has(session.id) ? "open" : ""}`} aria-hidden={!sessionExpanded.has(session.id)}>
@@ -585,7 +594,7 @@ export default function Sidebar({
         open={!!deleting}
         onOpenChange={(o) => !o && setDeleting(null)}
         title={t("nav.deleteProjectTitle", { name: deleting?.name ?? "" })}
-        description={t("nav.deleteIrreversible")}
+        description={deletion(t("nav.deleteIrreversible"), pendingFor(Object.values(nodesById).filter(n=>n.projectId===deleting?.id).map(n=>n.id)))}
         onConfirm={() => {
           if (deleting) onDeleteProject(deleting.id);
           setDeleting(null);
@@ -595,7 +604,7 @@ export default function Sidebar({
         open={!!deletingSession}
         onOpenChange={(o) => !o && setDeletingSession(null)}
         title={t("nav.deleteSessionTitle", { name: deletingSession ? displaySessionTitle(deletingSession) : "" })}
-        description={t("nav.deleteIrreversible")}
+        description={deletion(t("nav.deleteIrreversible"), pendingFor(nodeIdsBySessionId[deletingSession?.id ?? ""] ?? []))}
         onConfirm={() => {
           if (deletingSession) onDeleteSession?.(deletingSession.id);
           setDeletingSession(null);
@@ -605,7 +614,7 @@ export default function Sidebar({
         open={!!deletingNode}
         onOpenChange={(o) => !o && setDeletingNode(null)}
         title={t("nav.deleteBranchTitle", { name: deletingNode?.title ?? "" })}
-        description={t("nav.deleteBranchDesc")}
+        description={deletion(t("nav.deleteBranchDesc"), deletingNode ? subtreeCount(queues,deletingNode.id,Object.values(nodesById)) : 0)}
         onConfirm={() => {
           if (deletingNode) onDeleteNode?.(deletingNode.id);
           setDeletingNode(null);

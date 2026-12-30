@@ -1,3 +1,4 @@
+import { useMessageQueue } from "../composer/useMessageQueue";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import type { ApprovalRequestPayload, BranchSource, LiveTurnContentPart, ModelSelection, NodeMsg, SkillEffectiveDto, ThinkingLevel, TurnCanvasEventPayload } from "../env";
@@ -356,7 +357,9 @@ export default function ChatView({
     window.getSelection()?.removeAllRanges();
   };
 
+  const queue = useMessageQueue(`node:${nodeId}`);
   const isBusy = busy || Boolean(liveTurn);
+  const canStartTurn = !isBusy && !queue?.active && !queue?.paused && !queue?.items.length;
   const streaming = isBusy && msgs[msgs.length - 1]?.role === "assistant";
   const agentLoading = thinking || (Boolean(liveTurn) && !hasLiveTurnOutput(liveTurn));
   const awaitingApproval = turn?.state === "awaiting_approval" && approval;
@@ -562,16 +565,16 @@ export default function ChatView({
       availableArtifacts={nodeArtifacts}
       selectionNotes={message.selectionNotes}
       researchChoice={message.researchChoice}
-      choiceNodeId={!isBusy ? nodeId : undefined}
+      choiceNodeId={canStartTurn ? nodeId : undefined}
       onOpenChild={onOpenChild}
-      onFollowUpSubmit={!isBusy ? handleOpenUiSubmit : undefined}
+      onFollowUpSubmit={canStartTurn ? handleOpenUiSubmit : undefined}
       showActions={!process}
       density="comfortable"
       streaming={!process && message.role === "assistant" && streaming && message.id === msgs[msgs.length - 1]?.id}
       meta={message.role === "assistant" ? metaFor(message) : undefined}
       checkpoint={message.checkpoint}
-      canRegenerate={message.role === "assistant" && message.id === msgs[msgs.length - 1]?.id && !isBusy}
-      canEdit={message.role === "user" && !isBusy}
+      canRegenerate={message.role === "assistant" && message.id === msgs[msgs.length - 1]?.id && canStartTurn}
+      canEdit={message.role === "user" && canStartTurn}
       sourceSeq={message.seq}
       messageSeq={message.seq}
       questionNumber={questionNumbers.get(message.id)}
@@ -671,6 +674,8 @@ export default function ChatView({
       )}
       <div className="composer" ref={composerRef}>
         <Composer
+          key={nodeId}
+          waiting={Boolean(awaitingApproval)}
           nodeId={nodeId}
           value={input}
           onChange={setInput}
@@ -706,7 +711,7 @@ export default function ChatView({
             </>
           )}
           activeSkills={draftSkills}
-          canRegenerate={msgs.some((m) => m.role === "user") && !isBusy}
+          canRegenerate={msgs.some((m) => m.role === "user") && canStartTurn}
           model={nodeModel}
           thinkingLevel={thinkingLevel}
           telemetryLine={<ComposerTelemetryLine metrics={metrics} />}

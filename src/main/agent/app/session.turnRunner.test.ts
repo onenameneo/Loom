@@ -24,7 +24,7 @@ function deferred<T = void>() {
 }
 
 class MemoryStore implements Store {
-  settings: Settings = { ...DEFAULT_SETTINGS };
+  settings: Settings = structuredClone(DEFAULT_SETTINGS);
   projects: Project[] = [{ id: "ws", name: "ws", createdAt: 1, updatedAt: 1, pinned: false, order: 0, sourceRoots: [] }];
   sessions: SessionRecord[] = [
     { id: "sess", projectId: "ws", title: "Session", createdAt: 1, updatedAt: 1, order: 0 },

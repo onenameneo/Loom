@@ -1,3 +1,4 @@
+import type { QueueInput } from "../../../common/messageQueue";
 import { existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
@@ -545,6 +546,9 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     return list;
   }
 
+  // Keep turn-local preferences separate from the next draft's persisted defaults.
+  const queuedConfig = new Map<string, { model?: StoredModelSelection; thinkingLevel: ThinkingLevel; persona: string; signal: AbortSignal }>();
+
   function loadNode(nodeId: string): CanvasNode | undefined {
     const cached = runtime.get(nodeId)?.node;
     if (cached) return cached;
@@ -612,7 +616,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
   ): Promise<ContextBudgetAllocation | undefined> {
     const node = loadNode(nodeId);
     if (!node || !deps.resolveContextModel) return undefined;
-    const model = await deps.resolveContextModel(nodeId, node.model);
+    const model = await deps.resolveContextModel(nodeId, queuedConfig.get(nodeId)?.model ?? node.model);
     // Must match the prompt and tool declarations the engine dispatches for this node.
     const systemPrompt = effectiveSystemPrompt ?? systemPromptFor(node);
     const tools = toolsFor(nodeId);
@@ -653,7 +657,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     if (!contextBudget) {
       const projectedTokens = (messages: Message[]) => estTokens(messages.reduce((sum, msg) => sum + textOf(msg as AgentMessage).length, 0));
       const skillIndex = compileAvailableSkillsIndex(catalogFor(nodeId).skills);
-      const systemPrompt = [node.systemPrompt || getDefaultSystemPrompt(), openUiResearchSystemPrompt(), skillIndex].filter(Boolean).join("\n\n");
+      const systemPrompt = [(queuedConfig.get(node.id)?.persona ?? node.systemPrompt) || getDefaultSystemPrompt(), openUiResearchSystemPrompt(), skillIndex].filter(Boolean).join("\n\n");
       const systemTokens = estTokens(systemPrompt.length);
       const toolTokens = estTokens(JSON.stringify(toolsFor(nodeId).map((tool) => ({
         name: tool.name,
@@ -771,7 +775,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     const skillIndex = compileAvailableSkillsIndex(catalogFor(node.id).skills);
     const memoryPrompt = deps.memory?.memoryPrompt?.(node.projectId);
     return [
-      node.systemPrompt || getDefaultSystemPrompt(),
+      (queuedConfig.get(node.id)?.persona ?? node.systemPrompt) || getDefaultSystemPrompt(),
       permissionInstructionsFor(store.getSettings().permissions),
       TODO_PLAN_SYSTEM_PROMPT,
       FILE_TOOL_PATH_GUIDANCE,
@@ -802,12 +806,16 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
 
   /**
    * Surface a fixed-context overflow after turn-local composition (recall, file context)
-   * changed the send-time inputs. Keeps the existing behavior: the request still proceeds
-   * and the provider remains the authority, exactly as for the preflight estimate.
+   * changed the send-time inputs. Queue dispatch blocks before committing history.
+   * Legacy requests keep the advisory preflight behavior.
    */
   async function checkRequestCapacity(node: CanvasNode, systemPrompt: string, pendingUserInput: AgentMessage): Promise<void> {
     if (!deps.resolveContextModel) return;
     const budget = await contextBudgetOf(node.id, pendingUserInput, systemPrompt);
+    if (queuedConfig.has(node.id) && budget) {
+      if (budget.status === "model-unavailable") throw new Error("model");
+      if (budget.safeInputBudget > 0 && budget.projectedInputTokens > budget.safeInputBudget) throw new Error("budget");
+    }
     if (budget?.status !== "fixed-context-overflow" || budget.safeInputBudget <= 0) return;
     events.emit(node.id, "compaction", {
       state: "failed",
@@ -830,8 +838,8 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     if (!n) return undefined;
     return {
       systemPrompt: systemPromptFor(n),
-      model: n.model,
-      thinkingLevel: n.thinkingLevel ?? "off",
+      model: queuedConfig.get(nodeId)?.model ?? n.model,
+      thinkingLevel: queuedConfig.get(nodeId)?.thinkingLevel ?? n.thinkingLevel ?? "off",
       messages: effectiveMessages(n),
     };
   }
@@ -1854,6 +1862,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     // A view refresh may have rehydrated the idle node during preflight.
     const node = loadNode(arg.nodeId);
     if (!node || (choice && !selectedOption(node, choice.sourceId, choice.optionId))) return { ok: false, reason: "stale-choice" };
+    if (queuedConfig.get(arg.nodeId)?.signal.aborted) return { ok: false, reason: "aborted" };
     let promptFromSeq: number | undefined;
     const shouldNameSession = !isDelegatedNode(node) && arg.text.trim().length > 0 && node.messages.length === 0;
     const query = await queries.run({
@@ -1902,7 +1911,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
         eligibleChoices.delete(node.id);
         node.messages.push(userMessage);
         node.messageMeta.push(persistedUser.meta);
-        if (choice) events.emit(node.id, "node_updated", { id: node.id, sessionId: node.sessionId });
+        if (choice || queuedConfig.has(node.id)) events.emit(node.id, "node_updated", { id: node.id, sessionId: node.sessionId });
         promptFromSeq = node.messages.length;
         return { kind: "prompt", message: userMessage, from: effectiveMessages(node).length };
       },
@@ -1920,7 +1929,11 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
         events.emit(node.id, "node_updated", { id: node.id, sessionId: node.sessionId });
       }
       if (promptFromSeq !== undefined && result.reason === "failed" && isContextOverflow(query.error)) return retrySendAfterOverflow(node, promptFromSeq);
-      if (result.reason === "failed") events.emit(arg.nodeId, "error", String((query.error as any)?.message ?? query.error));
+      if (result.reason === "failed") {
+        const message = query.error instanceof Error ? query.error.message : String(query.error);
+        if (queuedConfig.has(arg.nodeId)) return { ok: false, reason: message };
+        events.emit(arg.nodeId, "error", message);
+      }
       return { ok: false, reason: result.reason };
     }
     if (shouldNameSession) {
@@ -1952,6 +1965,68 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
       });
     }
     return { ok: true };
+  }
+
+  async function sendQueued(nodeId: string, input: QueueInput & { persona?: string }, signal: AbortSignal) {
+    if (signal.aborted) return { ok: false, reason: "aborted" };
+    if (queries.state(nodeId) || queuedConfig.has(nodeId)) return { ok: false, reason: "node_busy" };
+    const record = store.getNode(nodeId);
+    if (!record || !store.getSession(record.sessionId)) return { ok: false, reason: "stale" };
+    if (input.skillIds.some((id) => !catalogFor(nodeId).activeSkills.some((s) => s.id === id)))
+      return { ok: false, reason: "skill" };
+    const [providerId, ...rest] = (input.model ?? "").split("/");
+    const model = providerId && rest.length ? { providerId, modelId: rest.join("/") } : input.model;
+    queuedConfig.set(nodeId, {
+      model,
+      thinkingLevel: isThinkingLevel(input.thinkingLevel) ? input.thinkingLevel : "off",
+      persona: input.persona ?? "",
+      signal,
+    });
+    const cancel = () => abort(nodeId);
+    signal.addEventListener("abort", cancel);
+    engine.drop(nodeId);
+    try {
+      return await send({ ...input, nodeId });
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      queuedConfig.delete(nodeId);
+      engine.drop(nodeId);
+    }
+  }
+
+  async function steer(nodeId: string, input: QueueInput) {
+    const turn = queries.state(nodeId);
+    const handle = engine.peek(nodeId);
+    const node = loadNode(nodeId);
+    if (!node || !turn || !handle?.steer) return false;
+    const selection = selectionContextPrompt(input.selectionNotes);
+    if (!selection.ok) return false;
+    const files = input.mentions.length ? await resolveProjectFileMentions(sourceRootsFor(nodeId), input.mentions) : undefined;
+    if (files?.errors.length) return false;
+    const skills = input.skillIds.map((id) => catalogFor(nodeId).activeSkills.find((s) => s.id === id));
+    if (skills.some((s) => !s)) return false;
+    const text = [
+      selection.text,
+      input.text,
+      ...skills.map((s) => s && s.name + " (" + s.id + ") " + s.description),
+      ...(files?.files.map((f) => "@" + f.path + "\n" + f.content) ?? []),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    const content = input.images.length
+      ? [
+          ...(text ? [{ type: "text", text } satisfies TextContent] : []),
+          ...input.images.map((img) => ({ type: "image", data: img.data, mimeType: img.mimeType }) satisfies ImageContent),
+        ]
+      : text;
+    const message: AgentMessage = { role: "user", content, timestamp: clock.now() };
+    try {
+      await checkRequestCapacity(node, systemPromptFor(node), message);
+    } catch {
+      return false;
+    }
+    if (queries.state(nodeId)?.turnId !== turn.turnId || engine.peek(nodeId) !== handle) return false;
+    return handle.steer(message);
   }
 
   function abort(nodeId: string) {
@@ -2057,7 +2132,11 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     const { result } = query;
     if (result.ok || result.reason !== "node_busy") clearLiveTurn(arg.nodeId);
     if (!result.ok) {
-      if (result.reason === "failed") events.emit(arg.nodeId, "error", String((query.error as any)?.message ?? query.error));
+      if (result.reason === "failed") {
+        const message = query.error instanceof Error ? query.error.message : String(query.error);
+        if (queuedConfig.has(arg.nodeId)) return { ok: false, reason: message };
+        events.emit(arg.nodeId, "error", message);
+      }
       return { ok: false, reason: result.reason };
     }
     await maybeCompactNode(node, "threshold", { turnId: result.turnId });
@@ -2069,7 +2148,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     const text = arg.text.trim();
     store.updateNode(arg.nodeId, { systemPrompt: text });
     if (node) node.systemPrompt = text || undefined;
-    disposeNode(arg.nodeId, "system prompt changed");
+    if (!queries.state(arg.nodeId)) disposeNode(arg.nodeId, "system prompt changed");
     return { ok: true };
   }
 
@@ -2218,7 +2297,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     const model = typeof arg.model === "string" ? arg.model.trim() : arg.model;
     store.updateNode(arg.nodeId, { model });
     if (node) node.model = typeof model === "string" ? model || undefined : model;
-    disposeNode(arg.nodeId, "model changed");
+    if (!queries.state(arg.nodeId)) disposeNode(arg.nodeId, "model changed");
     return { ok: true };
   }
 
@@ -2227,7 +2306,7 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     const node = loadNode(arg.nodeId);
     store.updateNode(arg.nodeId, { thinkingLevel: arg.thinkingLevel });
     if (node) node.thinkingLevel = arg.thinkingLevel;
-    disposeNode(arg.nodeId, "thinking level changed");
+    if (!queries.state(arg.nodeId)) disposeNode(arg.nodeId, "thinking level changed");
     return { ok: true };
   }
 
@@ -2304,6 +2383,8 @@ export function createCanvasRuntime(deps: CanvasRuntimeDeps) {
     create,
     branchFromMessage,
     send,
+    sendQueued,
+    steer,
     selectResearchChoice,
     createResearchBranch,
     fileCandidates,

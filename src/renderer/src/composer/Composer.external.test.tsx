@@ -86,3 +86,36 @@ describe("Composer external mode", () => {
     expect(screen.queryByRole("button", { name: "插入" })).toBeNull();
   });
 });
+
+it("preserves a draft across queue edits and refuses unavailable steering", async () => {
+  const change = vi.fn(async () => ({
+    ok: true as const,
+    input: { text: "queued", images: [], mentions: [], skillIds: [], selectionNotes: [] },
+  }));
+  (window as any).api = {
+    queue: {
+      change,
+      subscribe: () => () => {},
+      list: async () => [
+        {
+          target: "external:test",
+          version: 4,
+          items: [{ id: "B", preview: "queued", attachments: 0 }],
+          active: { id: "A", attempt: "1" },
+        },
+      ],
+    },
+  };
+  const { container } = render(<ExternalHarness />);
+  const input = container.querySelector("textarea.ask") as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: "draft" } });
+  const row = await screen.findByTitle("queued");
+  fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+  expect(change).not.toHaveBeenCalled();
+  expect(input.value).toBe("draft");
+  fireEvent.click(row);
+  await screen.findByDisplayValue("queued");
+  fireEvent.keyDown(input, { key: "Escape" });
+  await screen.findByDisplayValue("draft");
+  expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ op: "cancelEdit", id: "B" }));
+});

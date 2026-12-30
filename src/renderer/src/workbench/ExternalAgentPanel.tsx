@@ -55,6 +55,7 @@ function decodedImageBytes(data: string): number {
 
 export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
   const { t } = useI18n();
+  const [draftModels, setDraftModels] = useState<Record<string,string>>({});
   const [models, setModels] = useState<ExternalModelOption[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelCatalogHint, setModelCatalogHint] = useState<string | null>(null);
@@ -170,13 +171,20 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
     if (!props.onSetModel) return;
     const id = session.id;
     setMessage(null);
+    if (window.api?.queue && (session.status === "thinking" || session.status === "waiting")) {
+      setDraftModels(current=>({...current,[id]:next}));
+      return;
+    }
     setPendingModelBySession((current) => ({ ...current, [id]: next }));
     try {
       const result = await props.onSetModel(id, next);
       if (result && !result.ok) {
         setMessage(result.message ?? t("composer.modelSwitchFailed"));
-      } else if (session.capabilities.modelSwitch === "next_turn") {
-        setNextTurnHintBySession((current) => ({ ...current, [id]: true }));
+      } else {
+        setDraftModels(current=>({...current,[id]:next}));
+        if (session.capabilities.modelSwitch === "next_turn") {
+          setNextTurnHintBySession((current) => ({ ...current, [id]: true }));
+        }
       }
     } catch (error) {
       setMessage(String((error as Error)?.message ?? error) || t("composer.modelSwitchFailed"));
@@ -248,6 +256,8 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
           }
           composer={
             <Composer
+              key={active.id}
+              waiting={active.status === "waiting"}
               mode="external"
               nodeId={`external:${active.id}`}
               value={drafts[active.id] ?? ""}
@@ -256,9 +266,9 @@ export function ExternalAgentPanel(props: ExternalAgentPanelProps) {
               onImagesChange={active.capabilities.images ? (next) => updateImages(active.id, next) : undefined}
               onImagesSelected={active.capabilities.images ? (files) => void selectImages(active.id, files) : undefined}
               allowImages={active.capabilities.images}
-              busy={active.status === "thinking" || active.status === "starting"}
+              busy={active.status === "thinking" || active.status === "starting" || active.status === "waiting"}
               showModelSwitcher={Boolean(props.onListModels) && active.capabilities.modelSwitch !== "none"}
-              model={active.model}
+              model={draftModels[active.id] ?? active.model}
               pendingModel={pendingModelBySession[active.id]}
               modelPending={Boolean(pendingModelBySession[active.id])}
               modelsLoading={modelsLoading}

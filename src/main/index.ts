@@ -1,3 +1,4 @@
+import { registerQueue } from "./queueIpc";
 import { existsSync, writeFileSync } from "fs";
 import { join } from "path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell, type WebContents } from "electron";
@@ -49,6 +50,13 @@ import { createRuntimeModelsFromRegistry } from "./modelConfig/runtimeModels";
 
 let win: BrowserWindow | null = null;
 let store: Store;
+let queue: ReturnType<typeof registerQueue> | undefined;
+function stopExternalQueue(id: string) {
+  const target = `external:${id}` as const;
+  const active = !!queue?.read(target).active;
+  queue?.stop(target);
+  return active;
+}
 let canvas: ReturnType<typeof registerCanvas> | null = null;
 let externalAgents: ReturnType<typeof registerExternalAgents> | null = null;
 let memory: MemoryRuntimeService | null = null;
@@ -488,7 +496,7 @@ function createWindow() {
     event.preventDefault();
     editableContextMenu.popup({ window: windowRef, frame: params.frame ?? undefined });
   });
-  if (store && !externalAgents) externalAgents = registerExternalAgents({ getWin: () => win, store });
+  if (store && !externalAgents) externalAgents = registerExternalAgents({ stopQueue: stopExternalQueue, getWin: () => win, store });
   win.on("ready-to-show", () => {
     win?.show();
     void refreshModelsDevCatalog({ homeDir: app.getPath("home") }).then((result) => {
@@ -502,12 +510,13 @@ function createWindow() {
   win.on("enter-full-screen", emitFullScreen);
   win.on("leave-full-screen", emitFullScreen);
   win.webContents.on("did-start-navigation", (_event, _url, _isInPlace, isMainFrame) => {
-    if (isMainFrame) markRendererNotReady(windowRef);
+    if (isMainFrame) { queue?.releaseEditors(); markRendererNotReady(windowRef); }
   });
   win.webContents.on("render-process-gone", () => markRendererNotReady(windowRef));
   win.webContents.on("destroyed", () => markRendererNotReady(windowRef));
   win.on("closed", () => {
     markRendererNotReady(windowRef);
+    queue?.releaseEditors();
     void externalAgents?.stop();
     externalAgents = null;
     win = null;
@@ -523,7 +532,8 @@ function createWindow() {
 app.whenReady().then(() => {
   // 开发态更新 Dock 图标（正式包由 electron-builder 写入 bundle，无需此调用）
   if (process.platform === "darwin" && developmentIcon) app.dock?.setIcon(developmentIcon);
-  store = new SqliteStore(dbPath(app.getPath("userData")));
+  const sqlite = new SqliteStore(dbPath(app.getPath("userData")));
+  store = sqlite;
   cleanupLegacyHooks(app.getPath("home"));
   memory = createMemoryRuntime({
     getWin: () => win,
@@ -535,8 +545,16 @@ app.whenReady().then(() => {
   ensureLoomAgentDefaults({ homeDir: app.getPath("home"), legacyApiKeyPresent: Boolean(store.getApiKeyEnc()) });
   applyThemeSource();
   fileArtifacts = new FileArtifactRegistry();
-  canvas = registerCanvas({ getWin: () => win, store, userDataDir: app.getPath("userData"), homeDir: app.getPath("home"), memory, fileArtifacts, getLocale: () => menuLocale });
-  externalAgents = registerExternalAgents({ getWin: () => win, store });
+  canvas = registerCanvas({
+    observeTurn: (id, result) => queue?.observe(`node:${id}`, result),
+    stopQueue: id => queue?.stop(`node:${id}`),
+    queueBusy: id => {
+      const q = queue?.read(`node:${id}`);
+      return !!(q?.active || q?.items.length || q?.paused);
+    },
+    getWin: () => win, store, userDataDir: app.getPath("userData"), homeDir: app.getPath("home"), memory, fileArtifacts, getLocale: () => menuLocale });
+  externalAgents = registerExternalAgents({ stopQueue: stopExternalQueue, getWin: () => win, store });
+  queue = registerQueue(sqlite, canvas, () => externalAgents, () => win);
   registerIpc();
   buildMenu();
   createWindow();

@@ -487,6 +487,24 @@ export function createPiEngine(deps: PiEngineDeps): EngineFactory {
     };
 
     const handle: EngineHandle = {
+      steer: async (msg) => {
+        if (!agent.state.isStreaming) return false;
+        // Enqueuing alone does not mean pi consumed the message. Never let a
+        // late steer leak into a later prompt after abort or natural completion.
+        return new Promise<boolean>((resolve) => {
+          const off = agent.subscribe((event) => {
+            if (event.type === "message_start" && event.message === msg) {
+              off();
+              resolve(true);
+            } else if (event.type === "agent_end") {
+              off();
+              agent.clearSteeringQueue();
+              resolve(false);
+            }
+          });
+          agent.steer(msg);
+        });
+      },
       prompt: (msg) => agent.prompt(msg),
       continue: () => agent.continue(),
       abort: () => agent.abort?.(),

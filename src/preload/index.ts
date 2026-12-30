@@ -1,3 +1,4 @@
+import type { QueueApi, QueueView } from "../common/messageQueue";
 import type { ExternalPromptInput } from "../common/externalPrompt";
 import { contextBridge, ipcRenderer } from "electron";
 import type { FileMentionRef } from "../common/fileMentions";
@@ -85,7 +86,18 @@ type MemoryRecordDto = {
 };
 type MemoryEvent = { type: "changed" | "extraction" | "autodream"; [key: string]: unknown };
 
+const queue: QueueApi = {
+  list: () => ipcRenderer.invoke("queue:list"),
+  change: request => ipcRenderer.invoke("queue:change", request),
+  subscribe: listener => {
+    const receive = (_: Electron.IpcRendererEvent, view: QueueView) => listener(view);
+    ipcRenderer.on("queue:changed", receive);
+    return () => ipcRenderer.removeListener("queue:changed", receive);
+  },
+};
+
 const api = {
+  queue,
   platform: process.platform,
   lifecycle: {
     ready: () => ipcRenderer.send("renderer:ready"),

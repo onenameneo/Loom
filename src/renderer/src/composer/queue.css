@@ -1,0 +1,165 @@
+.composer-queue {
+  font-size: 12px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 4px;
+  min-width: 0;
+}
+.composer-queue__layout,
+.composer-queue__row,
+.composer-queue__actions,
+.composer-queue__tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.composer-queue__layout,
+.composer-queue__actions {
+  flex-wrap: wrap;
+}
+.composer-queue__list {
+  width: 100%;
+  max-height: 84px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.composer-queue__list[data-state="closed"] {
+  display: none;
+}
+.composer-queue button,
+.composer-queue__more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 2px 4px;
+  gap: 4px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  font: inherit;
+  cursor: pointer;
+}
+.composer-queue button:disabled {
+  cursor: default;
+}
+.composer-queue__row {
+  height: 28px;
+  border-radius: 5px;
+}
+.composer-queue__row:hover,
+.composer-queue__row:focus-within,
+.composer-queue__menu [data-highlighted] {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.composer-queue__tools {
+  opacity: 0;
+}
+.composer-queue__row:is(:hover, :focus-within) .composer-queue__tools {
+  opacity: 1;
+}
+.composer-queue button:hover:not(:disabled),
+.composer-queue__more:hover,
+.composer-queue__count {
+  color: var(--accent);
+}
+.composer-queue .composer-queue__toggle {
+  flex: 1;
+  justify-content: flex-start;
+  min-width: 0;
+  white-space: nowrap;
+}
+.composer-queue__toggle[aria-expanded="true"] > svg:first-child:not(.lucide-circle-alert) {
+  transform: rotate(90deg);
+}
+.composer-queue .composer-queue__preview {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+.composer-queue__menu {
+  z-index: 100;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 4px;
+  border-radius: 8px;
+  box-shadow: var(--shadow-float);
+  color: var(--text);
+  font-size: 13px;
+}
+.composer-queue__menu [role="menuitem"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  padding: 5px 10px;
+  border-radius: 4px;
+}
+.composer-queue__menu [data-disabled] {
+  color: var(--faint);
+  pointer-events: none;
+}
+.composer-queue__error {
+  color: var(--err);
+  overflow-wrap: anywhere;
+  max-height: 4em;
+  overflow: auto;
+}
+.composer-queue__detail {
+  white-space: pre-wrap;
+  max-height: 55vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.composer-queue__detail img {
+  max-width: 100%;
+}
+.composer-queue__count {
+  font-size: 11px;
+  padding-inline: 4px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .composer-queue__tools {
+    transition: opacity 100ms;
+  }
+  .composer-queue__list {
+    height: 84px;
+    transition: height 120ms;
+  }
+  .composer-queue__list:not(:has(.composer-queue__row:nth-child(3))) {
+    height: 56px;
+  }
+  .composer-queue__list:not(:has(.composer-queue__row:nth-child(2))) {
+    height: 28px;
+  }
+  .composer-queue__list:empty {
+    height: 0;
+  }
+}
+
+@container composer (max-width: 360px) {
+  .composer-queue .composer-queue__toggle {
+    flex-basis: 100px;
+    overflow: hidden;
+  }
+  .composer-queue__toggle [role="status"] {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .composer-queue__preview:not(button) {
+    display: none;
+  }
+  .composer-queue__tools:not(:focus-within) {
+    display: none;
+  }
+  .composer-queue__row:is(:hover, :focus-within) .composer-queue__tools {
+    display: flex;
+  }
+}

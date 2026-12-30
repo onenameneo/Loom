@@ -1,3 +1,4 @@
+import { useQueues } from "../composer/useMessageQueue";
 import { useEffect, useState } from "react";
 import { Bot, ChevronRight, Folder, MoreHorizontal, Plus, Terminal } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
@@ -41,6 +42,8 @@ function dotClass(entry: ProjectSessionEntry): string {
 
 export function WorkstationProjects({ ctx, onOpen }: { ctx: SurfaceCtx; onOpen: () => void }) {
   const { t } = useI18n();
+  const queues = useQueues();
+  const pendingFor = (id:string) => queues[`external:${id}`]?.items.length ?? 0;
   const projects = ctx.externalAgentProjects ?? [];
   const [expanded, setExpanded] = useState<Set<string>>(readExpanded);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -99,7 +102,7 @@ export function WorkstationProjects({ ctx, onOpen }: { ctx: SurfaceCtx; onOpen: 
       const hasEvents = entry.sessionId
         ? (ctx.externalAgentEvents?.[entry.sessionId]?.length ?? 0) > 0
         : false;
-      if (entry.sessionId && (entry.live || hasEvents || !entry.nativeSessionId)) {
+      if (entry.sessionId && (entry.live || hasEvents || pendingFor(entry.sessionId) || !entry.nativeSessionId)) {
         ctx.setActiveExternalAgentId?.(entry.sessionId);
         onOpen();
         return;
@@ -238,6 +241,7 @@ export function WorkstationProjects({ ctx, onOpen }: { ctx: SurfaceCtx; onOpen: 
                       <span className="sb-agent-body">
                         <span className="sb-agent-row">
                           <span className="sb-agent-name">{entry.title}</span>
+                          {entry.sessionId && pendingFor(entry.sessionId)>0 && <span className="composer-queue__count" title={t("queue.count",{count:pendingFor(entry.sessionId)})}>{pendingFor(entry.sessionId)}</span>}
                           <span className="sb-agent-time">{relative(entry.updatedAt)}</span>
                           {entry.live && (
                             <span

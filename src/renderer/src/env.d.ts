@@ -462,6 +462,7 @@ export type ModelAuthEvent =
 declare global {
   interface Window {
     api: {
+      queue?: import("../../common/messageQueue").QueueApi;
       platform: NodeJS.Platform;
       lifecycle: {
         ready: () => void;
